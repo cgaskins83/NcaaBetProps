@@ -1,0 +1,96 @@
+import pandas as pd
+import sqlite3
+import logging
+import sys
+from datetime import datetime, timedelta
+from scraper import NCAAScraper
+
+# Setup logging
+logging.basicConfig(
+    level=logging.INFO, 
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[logging.StreamHandler(sys.stdout)]
+)
+
+DB_NAME = "ncaa_wbk_props.db"
+
+def get_existing_game_ids():
+    """Checks the DB so we don't scrape the same game twice."""
+    try:
+        with sqlite3.connect(DB_NAME) as conn:
+            df = pd.read_sql_query("SELECT DISTINCT game_id FROM player_logs", conn)
+            return set(df['game_id'].tolist())
+    except Exception:
+        return set()
+
+def update_daily(force_refresh=False, sport_path='womens-college-basketball', gender='W'):
+    scraper = NCAAScraper(sport_path=sport_path, gender=gender)
+    existing_ids = get_existing_game_ids() if not force_refresh else set()
+    
+    if force_refresh:
+        logging.info("🚀 FORCE MODE: Ignoring existing IDs to refresh recent data.")
+
+    # We check the last 3 days to catch any late-night or weekend games
+    today = datetime.now()
+    date_objs = [today - timedelta(days=i) for i in range(30)]
+    
+    new_records_count = 0
+    
+    for d_obj in date_objs:
+        # Format for display/DB and format for ESPN API
+        date_str_db = d_obj.strftime("%Y/%m/%d")
+        date_str_api = d_obj.strftime("%Y%m%d") 
+        
+        logging.info(f"🔍 Checking {date_str_db} via ESPN API...")
+        scoreboard = scraper.fetch_scoreboard(date_str_db)
+        
+        # ESPN hides games in the 'events' list
+        events = scoreboard.get('events', [])
+        logging.info(f"   -> Found {len(events)} total games on the schedule.")
+        
+        for event in events:
+            g_id = str(event.get('id'))
+            
+            # 1. Skip if we already have it (unless forcing)
+            if g_id in existing_ids:
+                continue
+
+            # 2. Only pull games that are actually over
+            status = event.get('status', {}).get('type', {}).get('name', '')
+            if status != 'STATUS_FINAL':
+                # logging.info(f"   ⏩ Skipping {g_id}: Status is {status}")
+                continue
+
+            logging.info(f"   🚀 Fetching NEW Game: {g_id}")
+            box_data = scraper.fetch_boxscore(g_id)
+            
+            if not box_data:
+                logging.warning(f"   ⚠️ Could not retrieve boxscore for {g_id}")
+                continue
+            
+            # Use our new ESPN-compatible parser in scraper.py
+            df = scraper.parse_players_from_boxscore(box_data, g_id, date_str_db)
+            
+            if not df.empty:
+                try:
+                    with sqlite3.connect(DB_NAME) as conn:
+                        # Clean out old version if it exists to prevent duplicates
+                        conn.execute(f"DELETE FROM player_logs WHERE game_id = '{g_id}'")
+                        
+                        # Save the new data
+                        df.to_sql('player_logs', conn, if_exists='append', index=False)
+                        new_records_count += len(df)
+                        logging.info(f"   ✅ Saved {len(df)} player rows for Game {g_id}")
+                except Exception as e:
+                    logging.error(f"   ❌ Database error: {e}")
+
+    logging.info(f"🏁 UPDATE COMPLETE! Total new rows processed: {new_records_count}")
+
+if __name__ == "__main__":
+    # Usage: 'python update_today.py' or 'python update_today.py --force'
+    force = "--force" in sys.argv
+    # Scrape both womens and mens daily
+    logging.info("=== NCAAW Update ===")
+    update_daily(force_refresh=force, sport_path='womens-college-basketball', gender='W')
+    logging.info("=== NCAAM Update ===")
+    update_daily(force_refresh=force, sport_path='mens-college-basketball', gender='M')

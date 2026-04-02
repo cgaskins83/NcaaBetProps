@@ -1,0 +1,31 @@
+# --- DATA & MODELS (The Heavy Stuff) ---
+# Do NOT upload these; they are too large and change too often
+*.db
+*.sqlite3
+*.joblib
+
+# --- PYTHON & ENVIRONMENT ---
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+pip-log.txt
+pip-delete-this-directory.txt
+
+# --- SENSITIVE INFO ---
+# If you ever add API keys for Unrivaled or WNBA data
+.env
+
+# --- SYSTEM & EDITORS ---
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- STREAMLIT SPECIFIC ---
+.streamlit/config.toml
