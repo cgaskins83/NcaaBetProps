@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: fmr-plyr
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: bash start.sh
+    plan: starter          # $7/mo — required for persistent disk
+    disk:
+      name: fmr-plyr-data
+      mountPath: /opt/render/project/src
+      sizeGB: 1
