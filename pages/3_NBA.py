@@ -410,8 +410,8 @@ if df.empty:
     st.warning(
         "**No NBA data found.** Seed historical data first:\n\n"
         "```bash\npython seed_nba.py --days 180\n"
-        "python predict_team.py --gender N\n"
-        "python predict_matchup.py --gender N\n```"
+        "python3 predict_team.py --gender N\n"
+        "python3 predict_matchup.py --gender N\n```"
     )
     st.stop()
 
@@ -442,7 +442,7 @@ with master_tab1:
     selected_opp    = st.sidebar.selectbox("Select Opponent", all_opponents, key="n_opp")
 
     if model_low is None:
-        st.info("Train NBA models: `python predict_team.py --gender N`")
+        st.info("Train NBA models: `python3 predict_team.py --gender N`")
     elif selected_player == "Full Team":
         st.markdown(f"### 🏀 {selected_team} — Roster Projections")
         rows = []
@@ -472,8 +472,10 @@ with master_tab1:
                 continue
         if rows:
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        elif not any(len(df[df['player_name'] == p]) >= 5 for p in team_players):
+            st.warning(f"Not enough historical data for {selected_team} — players need 5+ games. Check the Setup Log on the Home page.")
         else:
-            st.warning("Not enough historical data to project this roster.")
+            st.warning("Models not yet trained. Run: `python3 predict_team.py --gender N`")
     else:
         p_data = df[df['player_name'] == selected_player]
         if len(p_data) < 5:
@@ -663,10 +665,12 @@ with master_tab1:
                     alt_edge = med - alt_line
                     alt_spread = max(ce - fl, 0.1) if (ce is not None and fl is not None) else 5.0
                     if alt_edge > 0:
-                        alt_conf = int(min(95, max(5, 50 + 45 * alt_edge / max(ce - alt_line, 0.1))))
+                        denom = max((ce - alt_line) if ce is not None else alt_spread, 0.1)
+                        alt_conf = int(min(95, max(5, 50 + 45 * alt_edge / denom)))
                         alt_signal = "OVER" if alt_edge > 1.5 else "LEAN OVER"
                     elif alt_edge < 0:
-                        alt_conf = int(min(95, max(5, 50 + 45 * abs(alt_edge) / max(alt_line - fl, 0.1))))
+                        denom = max((alt_line - fl) if fl is not None else alt_spread, 0.1)
+                        alt_conf = int(min(95, max(5, 50 + 45 * abs(alt_edge) / denom)))
                         alt_signal = "UNDER" if alt_edge < -1.5 else "LEAN UNDER"
                     else:
                         alt_conf, alt_signal = 50, "PASS"
@@ -678,22 +682,22 @@ with master_tab1:
             )
             with prop_tab_pts:
                 if pred_median is not None: _edge_ui(pred_median, pred_floor, pred_ceiling, 20.5, "n_pts")
-                else: st.info("Train points model: `python predict_team.py --gender N`")
+                else: st.info("Train points model: `python3 predict_team.py --gender N`")
             with prop_tab_reb:
                 if reb_median is not None: _edge_ui(reb_median, reb_floor, reb_ceiling, 5.5, "n_reb")
-                else: st.info("Train rebounds model: `python predict_team.py --stat rebounds --gender N`")
+                else: st.info("Train rebounds model: `python3 predict_team.py --stat rebounds --gender N`")
             with prop_tab_ast:
                 if ast_median is not None: _edge_ui(ast_median, ast_floor, ast_ceiling, 4.5, "n_ast")
-                else: st.info("Train assists model: `python predict_team.py --stat assists --gender N`")
+                else: st.info("Train assists model: `python3 predict_team.py --stat assists --gender N`")
             with prop_tab_stl:
                 if stl_median is not None: _edge_ui(stl_median, stl_floor, stl_ceiling, 1.5, "n_stl")
-                else: st.info("Train steals model: `python predict_team.py --stat steals --gender N`")
+                else: st.info("Train steals model: `python3 predict_team.py --stat steals --gender N`")
             with prop_tab_blk:
                 if blk_median is not None: _edge_ui(blk_median, blk_floor, blk_ceiling, 0.5, "n_blk")
-                else: st.info("Train blocks model: `python predict_team.py --stat blocks --gender N`")
+                else: st.info("Train blocks model: `python3 predict_team.py --stat blocks --gender N`")
             with prop_tab_3pm:
                 if pm3_median is not None: _edge_ui(pm3_median, pm3_floor, pm3_ceiling, 2.5, "n_3pm")
-                else: st.info("Train 3PM model: `python predict_team.py --stat threepm --gender N`")
+                else: st.info("Train 3PM model: `python3 predict_team.py --stat threepm --gender N`")
 
 # ─────────────────────────────────────────────────────────────
 # TAB 2: GAME SPREAD PREDICTOR
@@ -703,7 +707,7 @@ with master_tab2:
     st.write("Using True Net Rating and Pace to simulate tonight's NBA point differential.")
 
     if model_team is None:
-        st.info("Train the NBA team model: `python predict_matchup.py --gender N`")
+        st.info("Train the NBA team model: `python3 predict_matchup.py --gender N`")
     elif not current_team_stats:
         st.warning("Not enough team data to build ratings yet.")
     else:
@@ -863,7 +867,7 @@ with master_tab3:
                 continue
             m_low, m_mid, m_high, feat_list = _STAT_MODELS[stat]
             if m_mid is None:
-                st.info(f"No {stat} model. Run: `python predict_team.py --stat {stat.lower()} --gender N`")
+                st.info(f"No {stat} model. Run: `python3 predict_team.py --stat {stat.lower()} --gender N`")
                 continue
 
         try:

@@ -269,8 +269,8 @@ if df.empty:
     st.warning(
         "**No WNBA data found.** Seed historical data first:\n\n"
         "```bash\npython seed_wnba.py --days 340\n"
-        "python predict_team.py --gender B\n"
-        "python predict_matchup.py --gender B\n```"
+        "python3 predict_team.py --gender B\n"
+        "python3 predict_matchup.py --gender B\n```"
     )
     st.stop()
 
@@ -301,7 +301,7 @@ with master_tab1:
     selected_opp    = st.sidebar.selectbox("Select Opponent", all_opponents, key="w_opp")
 
     if model_low is None:
-        st.info("Train WNBA models: `python predict_team.py --gender B`")
+        st.info("Train WNBA models: `python3 predict_team.py --gender B`")
     elif selected_player == "Full Team":
         st.markdown(f"### 🏀 {selected_team} — Roster Projections")
         rows = []
@@ -404,13 +404,13 @@ with master_tab1:
             prop_tab_pts, prop_tab_reb, prop_tab_ast = st.tabs(["🏀 Points", "🔄 Rebounds", "🎯 Assists"])
             with prop_tab_pts:
                 if pred_median is not None: _edge_ui(pred_median, pred_floor, pred_ceiling, 14.5, "w_pts")
-                else: st.info("Train points model: `python predict_team.py --gender B`")
+                else: st.info("Train points model: `python3 predict_team.py --gender B`")
             with prop_tab_reb:
                 if reb_median is not None: _edge_ui(reb_median, reb_floor, reb_ceiling, 5.5, "w_reb")
-                else: st.info("Train rebounds model: `python predict_team.py --stat rebounds --gender B`")
+                else: st.info("Train rebounds model: `python3 predict_team.py --stat rebounds --gender B`")
             with prop_tab_ast:
                 if ast_median is not None: _edge_ui(ast_median, ast_floor, ast_ceiling, 3.5, "w_ast")
-                else: st.info("Train assists model: `python predict_team.py --stat assists --gender B`")
+                else: st.info("Train assists model: `python3 predict_team.py --stat assists --gender B`")
 
 # ─────────────────────────────────────────────────────────────
 # TAB 2: GAME SPREAD PREDICTOR
@@ -420,7 +420,7 @@ with master_tab2:
     st.write("Using True Net Rating and Pace to simulate tonight's WNBA point differential.")
 
     if model_team is None:
-        st.info("Train the WNBA team model: `python predict_matchup.py --gender B`")
+        st.info("Train the WNBA team model: `python3 predict_matchup.py --gender B`")
     elif not current_team_stats:
         st.warning("Not enough team data to build ratings yet.")
     else:
@@ -530,7 +530,7 @@ with master_tab3:
 
         m_low, m_mid, m_high, feat_list = _STAT_MODELS[stat]
         if m_mid is None:
-            st.info(f"No {stat} model. Run: `python predict_team.py --stat {stat.lower()} --gender B`")
+            st.info(f"No {stat} model. Run: `python3 predict_team.py --stat {stat.lower()} --gender B`")
             continue
 
         try:

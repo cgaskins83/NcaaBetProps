@@ -455,8 +455,10 @@ with master_tab1:
                 continue
         if team_projections:
             st.dataframe(pd.DataFrame(team_projections), use_container_width=True, hide_index=True)
+        elif not any(len(df[df['player_name'] == p]) >= 5 for p in team_players):
+            st.warning(f"Not enough historical data for {selected_team} — players need 5+ games. Check the Setup Log on the Home page.")
         else:
-            st.warning("Not enough historical data to project this roster.")
+            st.warning("Models not yet trained. Run: `python3 predict_team.py --gender " + _gender + "`")
 
     else:
         p_data = df[df['player_name'] == selected_player]
@@ -547,17 +549,17 @@ with master_tab1:
                 if pred_median is not None:
                     _edge_ui(pred_median, pred_floor, pred_ceiling, 15.5, "pts")
                 else:
-                    st.info("Train points model to unlock: `python predict_team.py --gender " + _gender + "`")
+                    st.info("Train points model to unlock: `python3 predict_team.py --gender " + _gender + "`")
             with prop_tab_reb:
                 if reb_median is not None:
                     _edge_ui(reb_median, reb_floor, reb_ceiling, 5.5, "reb")
                 else:
-                    st.info("Train rebounds model: `python predict_team.py --stat rebounds --gender " + _gender + "`")
+                    st.info("Train rebounds model: `python3 predict_team.py --stat rebounds --gender " + _gender + "`")
             with prop_tab_ast:
                 if ast_median is not None:
                     _edge_ui(ast_median, ast_floor, ast_ceiling, 3.5, "ast")
                 else:
-                    st.info("Train assists model: `python predict_team.py --stat assists --gender " + _gender + "`")
+                    st.info("Train assists model: `python3 predict_team.py --stat assists --gender " + _gender + "`")
 
 # --- TAB 2: GAME PREDICTOR ---
 with master_tab2:
@@ -695,7 +697,7 @@ with master_tab3:
 
         m_low, m_mid, m_high, feat_list = _STAT_MODELS[stat]
         if m_mid is None:
-            st.info(f"No {stat} model trained. Run: `python predict_team.py --stat {stat.lower()} --gender {_gender}`")
+            st.info(f"No {stat} model trained. Run: `python3 predict_team.py --stat {stat.lower()} --gender {_gender}`")
             continue
 
         try:
