@@ -21,24 +21,36 @@ class NCAAScraper:
             f"/{sport_path}/summary"
         )
 
+    def _get_with_retry(self, url, retries=3, backoff=2.0):
+        """GET with exponential back-off; handles rate-limits (429) and transient errors."""
+        import time
+        for attempt in range(retries):
+            try:
+                r = requests.get(url, timeout=10)
+                if r.status_code == 429:
+                    wait = backoff * (2 ** attempt)
+                    logging.warning(f"Rate-limited (429). Waiting {wait:.0f}s before retry {attempt+1}/{retries}")
+                    time.sleep(wait)
+                    continue
+                r.raise_for_status()
+                return r.json()
+            except Exception as e:
+                if attempt == retries - 1:
+                    logging.error(f"Request failed after {retries} attempts: {url} -> {e}")
+                    return {}
+                wait = backoff * (2 ** attempt)
+                logging.warning(f"Request error (attempt {attempt+1}/{retries}): {e}. Retrying in {wait:.0f}s")
+                time.sleep(wait)
+        return {}
+
     def fetch_scoreboard(self, date_str):
         clean_date = date_str.replace("/", "")
         url = f"{self.base_url}?dates={clean_date}"
-        try:
-            r = requests.get(url, timeout=10)
-            return r.json()
-        except Exception as e:
-            logging.error(f"Scoreboard Error: {e}")
-            return {}
+        return self._get_with_retry(url)
 
     def fetch_boxscore(self, game_id):
         url = f"{self._summary_base}?event={game_id}"
-        try:
-            r = requests.get(url, timeout=10)
-            return r.json()
-        except Exception as e:
-            logging.error(f"Boxscore Error: {game_id} -> {e}")
-            return {}
+        return self._get_with_retry(url)
 
     def safe_int(self, val):
         """
@@ -348,6 +360,11 @@ class NCAAScraper:
                         'ftm':         self.get_stat_made(stats, idx, 'FT'),
                         'tov':         self.get_stat(stats, idx, 'TO'),
                         'orb':         self.get_stat(stats, idx, 'OREB'),
+                        'steals':      self.get_stat(stats, idx, 'STL'),
+                        'blocks':      self.get_stat(stats, idx, 'BLK'),
+                        # ESPN returns 3PT as "made-attempt" pair e.g. "3-7"
+                        'threepm':     self.get_stat_made(stats, idx, '3PT'),
+                        'threepa':     self.get_stat(stats, idx, '3PT'),
                     })
 
         return pd.DataFrame(all_players)

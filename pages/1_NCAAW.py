@@ -222,24 +222,42 @@ def _try_load(path):
 @st.cache_resource
 def load_models():
     R = ROOT_DIR
-    # Womens models
-    w_floor,   w_floor_f   = _try_load(os.path.join(R, 'fmr_plyr_w_floor_model.joblib'))
-    w_median,  w_median_f  = _try_load(os.path.join(R, 'fmr_plyr_w_median_model.joblib'))
-    w_ceiling, w_ceiling_f = _try_load(os.path.join(R, 'fmr_plyr_w_ceiling_model.joblib'))
-    # Mens models
-    m_floor,   m_floor_f   = _try_load(os.path.join(R, 'fmr_plyr_m_floor_model.joblib'))
-    m_median,  m_median_f  = _try_load(os.path.join(R, 'fmr_plyr_m_median_model.joblib'))
-    m_ceiling, m_ceiling_f = _try_load(os.path.join(R, 'fmr_plyr_m_ceiling_model.joblib'))
-    # Team model (shared matchup model)
-    team_model, team_features = _try_load(os.path.join(R, 'fmr_plyr_team_model.joblib'))
-    # Backwards compat — old filenames without gender prefix
-    if w_floor is None:
-        w_floor,   w_floor_f   = _try_load(os.path.join(R, 'fmr_plyr_floor_model.joblib'))
-        w_median,  w_median_f  = _try_load(os.path.join(R, 'fmr_plyr_median_model.joblib'))
-        w_ceiling, w_ceiling_f = _try_load(os.path.join(R, 'fmr_plyr_ceiling_model.joblib'))
-    return (w_floor, w_median, w_ceiling, w_floor_f,
-            m_floor, m_median, m_ceiling, m_floor_f,
-            team_model, team_features)
+
+    def _load_trio(prefix):
+        """Load floor/median/ceiling bundle for one gender+stat prefix."""
+        fl, fl_f = _try_load(os.path.join(R, f'{prefix}_floor_model.joblib'))
+        md, md_f = _try_load(os.path.join(R, f'{prefix}_median_model.joblib'))
+        ce, ce_f = _try_load(os.path.join(R, f'{prefix}_ceiling_model.joblib'))
+        return fl, md, ce, fl_f   # feature list is the same across quantiles
+
+    # Points models (backwards-compat fallback to old names)
+    w_pts = _load_trio('fmr_plyr_w')
+    m_pts = _load_trio('fmr_plyr_m')
+    if w_pts[0] is None:
+        w_pts = _load_trio('fmr_plyr')  # legacy filenames
+
+    # Rebounds models
+    w_reb = _load_trio('fmr_plyr_w_reb')
+    m_reb = _load_trio('fmr_plyr_m_reb')
+
+    # Assists models
+    w_ast = _load_trio('fmr_plyr_w_ast')
+    m_ast = _load_trio('fmr_plyr_m_ast')
+
+    # Team spread model (gender-specific, falls back to shared)
+    team_model_w, team_features_w = _try_load(os.path.join(R, 'fmr_plyr_w_team_model.joblib'))
+    team_model_m, team_features_m = _try_load(os.path.join(R, 'fmr_plyr_m_team_model.joblib'))
+    if team_model_w is None:
+        team_model_w, team_features_w = _try_load(os.path.join(R, 'fmr_plyr_team_model.joblib'))
+    if team_model_m is None:
+        team_model_m, team_features_m = (team_model_w, team_features_w)
+
+    return {
+        'W': {'pts': w_pts, 'reb': w_reb, 'ast': w_ast,
+              'team': (team_model_w, team_features_w)},
+        'M': {'pts': m_pts, 'reb': m_reb, 'ast': m_ast,
+              'team': (team_model_m, team_features_m)},
+    }
 
 # ==========================================
 # 3. HELPER FUNCTIONS (Critical for Player Props!)
@@ -249,57 +267,111 @@ def calc_implied_prob(odds: int) -> float:
     if odds < 0: return (abs(odds) / (abs(odds) + 100)) * 100
     else: return (100 / (odds + 100)) * 100
 
-def get_opponent_defense(opponent_name, df):
+# FIX (Task 4): gender-specific fallbacks — NCAAW team avg ~65, NCAAM ~77.
+# A single 65.0 was biasing NCAAM projections downward for unknown opponents.
+_DEFENSE_FALLBACK = {'W': 65.0, 'M': 77.0, 'B': 18.0}
+
+def get_opponent_defense(opponent_name, df, gender='W'):
     games = df[df['opponent'] == opponent_name]
-    if games.empty: return 65.0 
+    if games.empty:
+        return _DEFENSE_FALLBACK.get(gender, 65.0)
     return float(games.groupby('game_id')['points'].sum().tail(5).mean())
 
-def get_opponent_defense_vs_position(opponent_name, position, df):
+def get_opponent_defense_vs_position(opponent_name, position, df, gender='W'):
     if 'position' not in df.columns or pd.isna(position) or not position:
-        return get_opponent_defense(opponent_name, df)
+        return get_opponent_defense(opponent_name, df, gender=gender)
     games = df[(df['opponent'] == opponent_name) & (df['position'] == position)]
-    if games.empty: return get_opponent_defense(opponent_name, df)
+    if games.empty:
+        return get_opponent_defense(opponent_name, df, gender=gender)
     return float(games.groupby('game_id')['points'].sum().tail(5).mean())
 
 def get_live_features(p_data, opponent_name, df_full, manual_mins=None, gender='W'):
-    p_data = p_data.sort_values('game_date')
-    p_data['ewma_pts'] = p_data['points'].ewm(span=5, adjust=False).mean()
+    p_data = p_data.sort_values('game_date').copy()
+
+    # FIX (Task 2): No shift(1) here — inference correctly uses full history because
+    # we are predicting a future game, not a past one. The EWMA at iloc[-1] includes
+    # the most recent game, which is appropriate pre-game context.
+    p_data['ewma_pts']  = p_data['points'].ewm(span=5, adjust=False).mean()
     p_data['ewma_mins'] = p_data['minutes'].ewm(span=5, adjust=False).mean()
-    p_data['ewma_fga'] = p_data['fga'].ewm(span=5, adjust=False).mean()
-    
+    p_data['ewma_fga']  = p_data['fga'].ewm(span=5, adjust=False).mean()
+
     last_game = p_data.iloc[-1]
-    last_5 = p_data.tail(5)
-    
+    last_5    = p_data.tail(5)
+    last_3    = p_data.tail(3)
+
     pts_std = last_5['points'].std()
-    if pd.isna(pts_std): pts_std = 0
-    days_rest = (datetime.now() - last_game['game_date']).days
-    # FIX: is_home derived from DB column, not opponent string.
-    # Scraper strips @ before saving so string parsing always returned 1.
-    # We look at the most recent game vs this opponent in the DB to get is_home.
+    if pd.isna(pts_std): pts_std = 0.0
+
+    # FIX (Task 3): use inter-game diff and cap at 10 to match training distribution.
+    # datetime.now() was returning 200+ days off-season, a value the model never saw.
+    if len(p_data) >= 2:
+        days_rest = min(int((p_data.iloc[-1]['game_date'] - p_data.iloc[-2]['game_date']).days), 10)
+    else:
+        days_rest = 3  # default for first game, matches features.py
+
+    # is_home: read from DB column, fall back to 1 if unknown
     opp_games = df_full[(df_full['player_name'] == p_data.iloc[0]['player_name']) &
                         (df_full['opponent'] == opponent_name)]
     if not opp_games.empty and 'is_home' in opp_games.columns:
         is_home = int(opp_games.sort_values('game_date').iloc[-1]['is_home'])
     else:
-        is_home = 1  # default to home if unknown
-    # Tournament override: neutral site games have no home court advantage
+        is_home = 1
     team_name = p_data.iloc[0]['team_name'] if 'team_name' in p_data.columns else ''
     if get_tournament_game_flag(team_name, str(opponent_name), gender=gender) == 1:
         is_home = 0
-    
+
     player_position = p_data.iloc[0]['position'] if 'position' in p_data.columns else None
-    opp_def_rating = get_opponent_defense_vs_position(opponent_name, player_position, df_full)
-    
+    opp_def_rating  = get_opponent_defense_vs_position(
+        opponent_name, player_position, df_full, gender=gender
+    )
+
+    # Extended features (Task 1)
+    pts_last_3  = float(last_3['points'].mean())
+    mins_last_3 = max(float(last_3['minutes'].mean()), 1.0)
+    pts_last_5  = float(last_5['points'].mean())
+    mins_last_5 = max(float(last_5['minutes'].mean()), 1.0)
+    fta_last_3  = float(last_3['fta'].mean())  if 'fta'  in last_3.columns else 0.0
+    tov_last_3  = float(last_3['tov'].mean())  if 'tov'  in last_3.columns else 0.0
+    fga_last_3  = float(last_3['fga'].mean())  if 'fga'  in last_3.columns else 0.0
+
+    usg_proxy    = (fga_last_3 + 0.44 * fta_last_3 + tov_last_3) / (mins_last_3 + 1.0)
+    volume_proxy = usg_proxy * mins_last_3
+    form_trend   = (pts_last_3 / mins_last_3) - (pts_last_5 / mins_last_5)
+    season_avg_pts = float(p_data['points'].mean())
+
+    # Rebounds & assists EWMA (Task 5)
+    has_reb = 'rebounds' in p_data.columns
+    has_ast = 'assists'  in p_data.columns
+    ewma_reb = float(p_data['rebounds'].ewm(span=5, adjust=False).mean().iloc[-1]) if has_reb else 0.0
+    ewma_ast = float(p_data['assists'].ewm(span=5, adjust=False).mean().iloc[-1])  if has_ast else 0.0
+    reb_std_last_5 = float(last_5['rebounds'].std()) if has_reb else 0.0
+    ast_std_last_5 = float(last_5['assists'].std())  if has_ast else 0.0
+    if np.isnan(reb_std_last_5): reb_std_last_5 = 0.0
+    if np.isnan(ast_std_last_5): ast_std_last_5 = 0.0
+    season_avg_reb = float(p_data['rebounds'].mean()) if has_reb else 0.0
+    season_avg_ast = float(p_data['assists'].mean())  if has_ast else 0.0
+
     ewma_mins = manual_mins if manual_mins is not None else float(last_game['ewma_mins'])
-        
+
     return {
-        'ewma_pts': float(last_game['ewma_pts']),
-        'ewma_mins': ewma_mins,
-        'ewma_fga': float(last_game['ewma_fga']),
-        'is_home': is_home,
-        'pts_std_last_5': pts_std,
-        'days_rest': days_rest,
-        'opp_def_vs_position': opp_def_rating
+        'ewma_pts':            float(last_game['ewma_pts']),
+        'ewma_mins':           ewma_mins,
+        'ewma_fga':            float(last_game['ewma_fga']),
+        'ewma_reb':            ewma_reb,
+        'ewma_ast':            ewma_ast,
+        'is_home':             is_home,
+        'pts_std_last_5':      pts_std,
+        'reb_std_last_5':      reb_std_last_5,
+        'ast_std_last_5':      ast_std_last_5,
+        'days_rest':           days_rest,
+        'opp_def_vs_position': opp_def_rating,
+        'fta_last_3':          fta_last_3,
+        'tov_last_3':          tov_last_3,
+        'volume_proxy':        volume_proxy,
+        'form_trend':          form_trend,
+        'season_avg_pts':      season_avg_pts,
+        'season_avg_reb':      season_avg_reb,
+        'season_avg_ast':      season_avg_ast,
     }
 
 # ==========================================
@@ -320,20 +392,21 @@ _gender = "W" if "NCAAW" in selected_gender else "M"
 # Load data filtered to selected gender
 df = load_db_data(gender=_gender)
 current_team_stats = build_team_database(df, gender=_gender)
-(model_low_w, model_mid_w, model_high_w, player_features_w,
- model_low_m, model_mid_m, model_high_m, player_features_m,
- model_team, team_features) = load_models()
+_all_models = load_models()
+_g_models   = _all_models[_gender]
 
-# Resolve aliases based on selected gender — GAP 17 fix
-# model_low/mid/high and player_features used throughout Tab1
-if _gender == "W":
-    model_low, model_mid, model_high = model_low_w, model_mid_w, model_high_w
-    player_features = player_features_w
-else:
-    model_low, model_mid, model_high = model_low_m, model_mid_m, model_high_m
-    player_features = player_features_m
+# Points models
+model_low,     model_mid,     model_high,     player_features = _g_models['pts']
+# Rebounds models
+model_reb_low, model_reb_mid, model_reb_high, reb_features    = _g_models['reb']
+# Assists models
+model_ast_low, model_ast_mid, model_ast_high, ast_features    = _g_models['ast']
+# Team spread model
+model_team, team_features = _g_models['team']
 
-master_tab1, master_tab2 = st.tabs(["🏀 Player Prop Sniper", "🏟️ Game Spread Predictor"])
+master_tab1, master_tab2, master_tab3 = st.tabs([
+    "🏀 Player Prop Sniper", "🏟️ Game Spread Predictor", "🎯 PrizePicks Slip"
+])
 
 # --- TAB 1: PLAYER PROPS ---
 with master_tab1:
@@ -352,25 +425,32 @@ with master_tab1:
     all_opponents = sorted(df['opponent'].unique())
     selected_opp = st.sidebar.selectbox("Select Opponent", all_opponents, key="p_opp")
 
+    def _predict(model, features_obj, feat_list):
+        """Build prediction DataFrame with correct column order."""
+        if model is None:
+            return None
+        cols = feat_list if feat_list else list(features_obj.keys())
+        row  = [features_obj.get(f, 0.0) for f in cols]
+        return model.predict(pd.DataFrame([row], columns=cols))[0]
+
     if selected_player == "Full Team":
         st.markdown(f"### 🏀 {selected_team} - Roster Projections")
         team_projections = []
         for player in team_players:
             p_data = df[df['player_name'] == player]
-            if len(p_data) < 3: continue
+            if len(p_data) < 5: continue
             try:
-                features = get_live_features(p_data, selected_opp, df, gender=_gender)
-                if player_features:
-                    X_pred = pd.DataFrame([[features[f] for f in player_features]], columns=player_features)
-                else:
-                    X_pred = pd.DataFrame([features])
-                team_projections.append({
-                    "Player": player,
-                    "🧊 Floor": round(model_low.predict(X_pred)[0], 1),
-                    "🎯 Median": round(model_mid.predict(X_pred)[0], 1),
-                    "🔥 Ceiling": round(model_high.predict(X_pred)[0], 1),
-                    "Proj. Mins": round(features['ewma_mins'], 1)
-                })
+                feats = get_live_features(p_data, selected_opp, df, gender=_gender)
+                row = {"Player": player, "Proj. Mins": round(feats['ewma_mins'], 1)}
+                if model_low:
+                    row["🧊 Pts Floor"]  = round(_predict(model_low,     feats, player_features), 1)
+                    row["🎯 Pts Median"] = round(_predict(model_mid,     feats, player_features), 1)
+                    row["🔥 Pts Ceil"]   = round(_predict(model_high,    feats, player_features), 1)
+                if model_reb_mid:
+                    row["🎯 Reb"]        = round(_predict(model_reb_mid, feats, reb_features),    1)
+                if model_ast_mid:
+                    row["🎯 Ast"]        = round(_predict(model_ast_mid, feats, ast_features),    1)
+                team_projections.append(row)
             except Exception:
                 continue
         if team_projections:
@@ -380,12 +460,12 @@ with master_tab1:
 
     else:
         p_data = df[df['player_name'] == selected_player]
-        if len(p_data) < 3:
-            st.error(f"Not enough data to run advanced projections for {selected_player}.")
+        if len(p_data) < 5:
+            st.error(f"Not enough data to run projections for {selected_player} (need 5+ games).")
         else:
             col_ov1, col_ov2, col_ov3 = st.columns(3)
             base_features = get_live_features(p_data, selected_opp, df, gender=_gender)
-            
+
             with col_ov1:
                 new_mins = st.slider("Projected Mins", 0.0, 45.0, float(base_features['ewma_mins']), 0.1)
             with col_ov2:
@@ -395,49 +475,89 @@ with master_tab1:
 
             final_features = get_live_features(p_data, selected_opp, df, manual_mins=new_mins, gender=_gender)
             if key_teammate_out: final_features['ewma_fga'] *= 1.15
-            if not is_starter: final_features['ewma_mins'] *= 0.60
-                
-            if player_features:
-                X_pred = pd.DataFrame([[final_features[f] for f in player_features]], columns=player_features)
-            else:
-                X_pred = pd.DataFrame([final_features])
-            pred_floor   = model_low.predict(X_pred)[0]
-            pred_median  = model_mid.predict(X_pred)[0]
-            pred_ceiling = model_high.predict(X_pred)[0]
+            if not is_starter:   final_features['ewma_mins'] *= 0.60
 
-            if pred_median >= 30.0:
-                st.success(f"🚨 {selected_player} is projected for a massive game... she is really good at basketball.")
+            pred_floor   = _predict(model_low,     final_features, player_features)
+            pred_median  = _predict(model_mid,     final_features, player_features)
+            pred_ceiling = _predict(model_high,    final_features, player_features)
+            reb_floor    = _predict(model_reb_low, final_features, reb_features)
+            reb_median   = _predict(model_reb_mid, final_features, reb_features)
+            reb_ceiling  = _predict(model_reb_high,final_features, reb_features)
+            ast_floor    = _predict(model_ast_low, final_features, ast_features)
+            ast_median   = _predict(model_ast_mid, final_features, ast_features)
+            ast_ceiling  = _predict(model_ast_high,final_features, ast_features)
 
+            # Gender-aware big game alert
+            if pred_median is not None and pred_median >= 30.0:
+                pronoun = "They're" if _gender == "M" else "She's"
+                st.success(f"🚨 {selected_player} is projected for a massive game. {pronoun} locked in.")
+
+            # Points row
+            st.markdown("#### 🏀 Points")
             m1, m2, m3 = st.columns(3)
-            m1.metric("🧊 Floor", f"{pred_floor:.1f}")
-            m2.metric("🎯 Median", f"{pred_median:.1f}")
-            m3.metric("🔥 Ceiling", f"{pred_ceiling:.1f}")
+            if pred_floor   is not None: m1.metric("🧊 Floor",   f"{pred_floor:.1f}")
+            if pred_median  is not None: m2.metric("🎯 Median",  f"{pred_median:.1f}")
+            if pred_ceiling is not None: m3.metric("🔥 Ceiling", f"{pred_ceiling:.1f}")
 
-            # The Edge Calculator
+            # Rebounds row
+            if reb_median is not None:
+                st.markdown("#### 🏀 Rebounds")
+                r1, r2, r3 = st.columns(3)
+                r1.metric("🧊 Floor",   f"{reb_floor:.1f}"   if reb_floor   is not None else "—")
+                r2.metric("🎯 Median",  f"{reb_median:.1f}"  if reb_median  is not None else "—")
+                r3.metric("🔥 Ceiling", f"{reb_ceiling:.1f}" if reb_ceiling is not None else "—")
+
+            # Assists row
+            if ast_median is not None:
+                st.markdown("#### 🏀 Assists")
+                a1, a2, a3 = st.columns(3)
+                a1.metric("🧊 Floor",   f"{ast_floor:.1f}"   if ast_floor   is not None else "—")
+                a2.metric("🎯 Median",  f"{ast_median:.1f}"  if ast_median  is not None else "—")
+                a3.metric("🔥 Ceiling", f"{ast_ceiling:.1f}" if ast_ceiling is not None else "—")
+
+            # Edge Calculator
             st.markdown("---")
             st.subheader("⚖️ The Edge Calculator")
-            tab_books, tab_dfs = st.tabs(["Traditional Sportsbooks (+EV)", "DFS / Pick'em Apps"])
-            
-            with tab_books:
-                ev1, ev2, ev3 = st.columns(3)
-                with ev1: sb_line = st.number_input("Sportsbook Line", value=15.5, step=0.5, key="sb_line")
-                with ev2: sb_odds = st.number_input("American Odds", value=-110, step=5)
-                implied_prob = calc_implied_prob(sb_odds)
-                point_edge_sb = pred_median - sb_line
-                with ev3: st.metric("Implied Probability", f"{implied_prob:.1f}%")
-                
-                if point_edge_sb > 1.5: st.success(f"🔥 +EV OVER: AI projects {point_edge_sb:+.1f} points ABOVE line.")
-                elif point_edge_sb < -1.5: st.success(f"🧊 +EV UNDER: AI projects {abs(point_edge_sb):.1f} points BELOW line.")
-                else: st.warning("⚠️ NO EDGE: Projection is too close to the line.")
+            prop_tab_pts, prop_tab_reb, prop_tab_ast = st.tabs(
+                ["🏀 Points", "🔄 Rebounds", "🎯 Assists"]
+            )
 
-            with tab_dfs:
-                dfs1, dfs2 = st.columns(2)
-                with dfs1: dfs_line = st.number_input("Pick'em App Line", value=15.5, step=0.5, key="dfs_line")
-                point_edge_dfs = pred_median - dfs_line
-                with dfs2:
-                    if point_edge_dfs > 1.5: st.success(f"📈 PLAY MORE: Edge is +{point_edge_dfs:.1f} pts. (Ceiling: {pred_ceiling:.1f})")
-                    elif point_edge_dfs < -1.5: st.success(f"📉 PLAY LESS: Edge is -{abs(point_edge_dfs):.1f} pts. (Floor: {pred_floor:.1f})")
-                    else: st.warning("⚠️ STAY AWAY: The Pick'em line is perfectly set.")
+            def _edge_ui(pred_med, pred_floor_val, pred_ceil_val, default_line, tab_key):
+                tab_books, tab_dfs = st.tabs(["Traditional Sportsbooks (+EV)", "DFS / Pick'em Apps"])
+                with tab_books:
+                    ev1, ev2, ev3 = st.columns(3)
+                    with ev1: sb_line = st.number_input("Sportsbook Line",  value=default_line, step=0.5, key=f"sb_line_{tab_key}")
+                    with ev2: sb_odds = st.number_input("American Odds",    value=-110,         step=5,   key=f"sb_odds_{tab_key}")
+                    implied_prob  = calc_implied_prob(sb_odds)
+                    point_edge_sb = pred_med - sb_line
+                    with ev3: st.metric("Implied Probability", f"{implied_prob:.1f}%")
+                    if point_edge_sb > 1.5:    st.success(f"🔥 +EV OVER: AI projects {point_edge_sb:+.1f} ABOVE line.")
+                    elif point_edge_sb < -1.5: st.success(f"🧊 +EV UNDER: AI projects {abs(point_edge_sb):.1f} BELOW line.")
+                    else:                       st.warning("⚠️ NO EDGE: Projection is too close to the line.")
+                with tab_dfs:
+                    dfs1, dfs2 = st.columns(2)
+                    with dfs1: dfs_line = st.number_input("Pick'em App Line", value=default_line, step=0.5, key=f"dfs_line_{tab_key}")
+                    edge = pred_med - dfs_line
+                    with dfs2:
+                        if edge > 1.5:    st.success(f"📈 PLAY MORE: Edge is +{edge:.1f}. (Ceiling: {pred_ceil_val:.1f})")
+                        elif edge < -1.5: st.success(f"📉 PLAY LESS: Edge is -{abs(edge):.1f}. (Floor: {pred_floor_val:.1f})")
+                        else:              st.warning("⚠️ STAY AWAY: The Pick'em line is perfectly set.")
+
+            with prop_tab_pts:
+                if pred_median is not None:
+                    _edge_ui(pred_median, pred_floor, pred_ceiling, 15.5, "pts")
+                else:
+                    st.info("Train points model to unlock: `python predict_team.py --gender " + _gender + "`")
+            with prop_tab_reb:
+                if reb_median is not None:
+                    _edge_ui(reb_median, reb_floor, reb_ceiling, 5.5, "reb")
+                else:
+                    st.info("Train rebounds model: `python predict_team.py --stat rebounds --gender " + _gender + "`")
+            with prop_tab_ast:
+                if ast_median is not None:
+                    _edge_ui(ast_median, ast_floor, ast_ceiling, 3.5, "ast")
+                else:
+                    st.info("Train assists model: `python predict_team.py --stat assists --gender " + _gender + "`")
 
 # --- TAB 2: GAME PREDICTOR ---
 with master_tab2:
@@ -507,3 +627,165 @@ with master_tab2:
             t1.metric(f"{home_team} Adjusted Offense", f"{home_stats['adj_off_rtg']:.1f}", delta=f"{home_stats['adj_off_rtg'] - away_stats['adj_def_rtg']:.1f} Edge", delta_color="normal")
             t2.metric(f"{away_team} Adjusted Offense", f"{away_stats['adj_off_rtg']:.1f}", delta=f"{away_stats['adj_off_rtg'] - home_stats['adj_def_rtg']:.1f} Edge", delta_color="normal")
             t3.metric("Projected Pace", f"{(home_stats['ewma_pace'] + away_stats['ewma_pace']) / 2:.1f}")
+
+# ─────────────────────────────────────────────────────────────
+# TAB 3: PRIZEPICKS SLIP BUILDER
+# ─────────────────────────────────────────────────────────────
+with master_tab3:
+    st.markdown("### 🎯 PrizePicks Slip Builder")
+    st.caption("Add up to 6 picks. Enter the PrizePicks line — the AI tells you OVER, UNDER, or STAY AWAY.")
+
+    # Session state: list of pick dicts
+    if 'pp_picks' not in st.session_state:
+        st.session_state.pp_picks = [{}]   # start with one blank row
+
+    btn_col1, btn_col2, _ = st.columns([1, 1, 5])
+    with btn_col1:
+        if st.button("➕ Add Pick", disabled=len(st.session_state.pp_picks) >= 6):
+            st.session_state.pp_picks.append({})
+            st.rerun()
+    with btn_col2:
+        if st.button("🗑️ Clear Slip"):
+            st.session_state.pp_picks = [{}]
+            st.rerun()
+
+    all_players_pp  = [""] + sorted(df['player_name'].unique())
+    all_opponents_pp = ["(Any / Unknown)"] + sorted(df['opponent'].unique())
+
+    _STAT_MODELS = {
+        'PTS': (model_low,     model_mid,     model_high,     player_features),
+        'REB': (model_reb_low, model_reb_mid, model_reb_high, reb_features),
+        'AST': (model_ast_low, model_ast_mid, model_ast_high, ast_features),
+    }
+    _STAT_DEFAULTS = {'PTS': 15.5, 'REB': 5.5, 'AST': 3.5}
+
+    slip_results = []
+    to_delete    = None
+
+    for idx in range(len(st.session_state.pp_picks)):
+        st.markdown("---")
+        hdr, del_btn = st.columns([11, 1])
+        with hdr:
+            st.markdown(f"**Pick {idx + 1}**")
+        with del_btn:
+            if st.button("✕", key=f"pp_del_{idx}"):
+                to_delete = idx
+
+        c1, c2, c3, c4 = st.columns([3, 1, 1, 2])
+        with c1:
+            player = st.selectbox("Player", all_players_pp, key=f"pp_player_{idx}")
+        with c2:
+            stat = st.selectbox("Stat", ["PTS", "REB", "AST"], key=f"pp_stat_{idx}")
+        with c3:
+            line = st.number_input(
+                "PP Line", value=_STAT_DEFAULTS[stat], step=0.5, key=f"pp_line_{idx}"
+            )
+        with c4:
+            opp_sel = st.selectbox("Opponent (opt)", all_opponents_pp, key=f"pp_opp_{idx}")
+            opponent = "" if opp_sel == "(Any / Unknown)" else opp_sel
+
+        if not player:
+            st.caption("← Select a player to see the edge.")
+            continue
+
+        p_data = df[df['player_name'] == player]
+        if len(p_data) < 5:
+            st.warning(f"⚠️ {player} has fewer than 5 games in the database — projection unavailable.")
+            continue
+
+        m_low, m_mid, m_high, feat_list = _STAT_MODELS[stat]
+        if m_mid is None:
+            st.info(f"No {stat} model trained. Run: `python predict_team.py --stat {stat.lower()} --gender {_gender}`")
+            continue
+
+        try:
+            feats       = get_live_features(p_data, opponent, df, gender=_gender)
+            proj_floor  = _predict(m_low,  feats, feat_list)
+            proj_median = _predict(m_mid,  feats, feat_list)
+            proj_ceil   = _predict(m_high, feats, feat_list)
+
+            if proj_median is None:
+                st.warning("Model returned no prediction.")
+                continue
+
+            edge   = proj_median - line
+            spread = max(proj_ceil - proj_floor, 0.1)
+
+            # Signal classification
+            if proj_floor > line:
+                signal, color = "🔥 STRONG OVER",  "success"
+            elif edge > 1.5:
+                signal, color = "📈 OVER",          "success"
+            elif proj_ceil < line:
+                signal, color = "🧊 STRONG UNDER",  "success"
+            elif edge < -1.5:
+                signal, color = "📉 UNDER",         "success"
+            elif edge > 0:
+                signal, color = "⚠️ LEAN OVER",     "warning"
+            elif edge < 0:
+                signal, color = "⚠️ LEAN UNDER",    "warning"
+            else:
+                signal, color = "🚫 STAY AWAY",     "warning"
+
+            # Confidence bar: % of floor-ceiling range that favors the call
+            if "OVER" in signal:
+                conf_pct = min(int(max(proj_median - line, 0) / spread * 100 + 50), 100)
+            else:
+                conf_pct = min(int(max(line - proj_median, 0) / spread * 100 + 50), 100)
+            conf_bar = "█" * (conf_pct // 10) + "░" * (10 - conf_pct // 10)
+
+            # Results row
+            r1, r2, r3, r4 = st.columns(4)
+            r1.metric(f"🎯 {stat} Proj",  f"{proj_median:.1f}")
+            r2.metric("🧊 Floor",         f"{proj_floor:.1f}")
+            r3.metric("🔥 Ceiling",       f"{proj_ceil:.1f}")
+            r4.metric("Edge vs Line",     f"{edge:+.1f}")
+
+            msg = f"{signal} &nbsp;·&nbsp; **{player}** {stat} {line} &nbsp;|&nbsp; Proj **{proj_median:.1f}** ({edge:+.1f}) &nbsp;|&nbsp; `{conf_bar}` {conf_pct}%"
+            if color == "success":
+                st.success(msg)
+            else:
+                st.warning(msg)
+
+            slip_results.append({
+                'Player':      player,
+                'Stat':        stat,
+                'PP Line':     line,
+                'Projection':  round(proj_median, 1),
+                'Floor':       round(proj_floor,  1),
+                'Ceiling':     round(proj_ceil,   1),
+                'Edge':        f"{edge:+.1f}",
+                'Signal':      signal,
+                'Confidence':  f"{conf_bar} {conf_pct}%",
+            })
+
+        except Exception as e:
+            st.error(f"Error projecting {player}: {e}")
+
+    # Handle row deletion after the loop (avoids mid-loop mutation)
+    if to_delete is not None:
+        st.session_state.pp_picks.pop(to_delete)
+        st.rerun()
+
+    # ── Slip Summary ──────────────────────────────────────────
+    if len(slip_results) >= 2:
+        st.markdown("---")
+        st.markdown("### 📋 Full Slip Summary")
+        st.dataframe(
+            pd.DataFrame(slip_results),
+            use_container_width=True, hide_index=True
+        )
+
+        strong = [r for r in slip_results if "STRONG" in r['Signal']]
+        playable = [r for r in slip_results if r['Signal'] in ("📈 OVER", "📉 UNDER", "🔥 STRONG OVER", "🧊 STRONG UNDER")]
+        avoid    = [r for r in slip_results if "STAY AWAY" in r['Signal'] or "LEAN" in r['Signal']]
+
+        if strong:
+            st.success("🔒 **Lock picks:** " + " · ".join(
+                f"{r['Player']} {r['Stat']} {'OVER' if '+' in r['Edge'] else 'UNDER'} {r['PP Line']}"
+                for r in strong
+            ))
+        if avoid:
+            st.warning("⚠️ **Consider removing:** " + " · ".join(
+                f"{r['Player']} {r['Stat']}" for r in avoid
+            ))

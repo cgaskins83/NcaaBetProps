@@ -257,8 +257,8 @@ def train_team_model(df_features, feature_cols):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument('--gender', default='W', choices=['W', 'M'],
-                        help='W = womens (default), M = mens')
+    parser.add_argument('--gender', default='W', choices=['W', 'M', 'B', 'N'],
+                        help='W = NCAAW (default), M = NCAAM, B = WNBA, N = NBA')
     args = parser.parse_args()
     g = args.gender.upper()
     train_team_model._gender = g

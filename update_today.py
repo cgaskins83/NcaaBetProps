@@ -89,8 +89,15 @@ def update_daily(force_refresh=False, sport_path='womens-college-basketball', ge
 if __name__ == "__main__":
     # Usage: 'python update_today.py' or 'python update_today.py --force'
     force = "--force" in sys.argv
-    # Scrape both womens and mens daily
-    logging.info("=== NCAAW Update ===")
-    update_daily(force_refresh=force, sport_path='womens-college-basketball', gender='W')
-    logging.info("=== NCAAM Update ===")
-    update_daily(force_refresh=force, sport_path='mens-college-basketball', gender='M')
+    sports = [
+        ("NCAAW", 'womens-college-basketball', 'W'),
+        ("NCAAM", 'mens-college-basketball',   'M'),
+        ("WNBA",  'wnba',                      'B'),
+        ("NBA",   'nba',                        'N'),
+    ]
+    for name, path, gender in sports:
+        logging.info(f"=== {name} Update ===")
+        try:
+            update_daily(force_refresh=force, sport_path=path, gender=gender)
+        except Exception as exc:
+            logging.error(f"=== {name} update failed: {exc} — continuing to next sport ===")

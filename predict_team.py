@@ -59,24 +59,16 @@ def get_opponent_defense_vs_position(opponent_name, position, df):
 # pts_vs_this_opp, and season_avg_pts features were being dropped at runtime.
 # The single definition below is the full, correct version.
 def engineer_features(df):
-    """The AI's Brain: EWMA, Positional Defense, Home/Away, Rest."""
-    print("🧠 Engineering advanced player features (EWMA, Positional Def, Rest)...")
-    # Defensive guard: ensure game_date is datetime regardless of call path.
-    # load_and_prep_data() converts it, but direct calls may pass string dates.
+    """The AI's Brain: EWMA, Positional Defense, Home/Away, Rest, and extended features."""
+    print("🧠 Engineering advanced player features...")
     df = df.copy()
     df['game_date'] = pd.to_datetime(df['game_date'], format='mixed')
 
-    # FIX: is_home now read directly from DB column set by scraper.py.
-    # Original string-parsing approach ('opponent'.startswith('@')) was always
-    # returning 1 because scraper's team_cleaner strips '@' before saving.
     if 'is_home' not in df.columns:
-        # Graceful fallback if running against old data without the column
         df['is_home'] = 0
         print("⚠️  is_home column not found — defaulting to 0. Re-run seed_db.py to fix.")
 
     # Tournament override: neutral site games have no home court advantage.
-    # is_home in the DB for tournament games reflects seeding/bracket position,
-    # not actual home court — zero it out so the model does not learn a false signal.
     if 'game_date' in df.columns:
         df['game_date_dt'] = pd.to_datetime(df['game_date'], format='mixed')
         neutral_mask = df.apply(
@@ -101,25 +93,59 @@ def engineer_features(df):
 
         player_position = p_data.iloc[0]['position'] if 'position' in df.columns else None
 
-        # EWMA for the player's entire history (shift applied in loop below)
-        # FIX: shift(1) so current game is never included in its own EWMA.
-        # Original computed EWMA on full history then used last_game[ewma],
-        # which included the current game's value — subtle future leakage.
-        p_data['ewma_pts']  = p_data['points'].shift(1).ewm(span=5, adjust=False).mean()
-        p_data['ewma_mins'] = p_data['minutes'].shift(1).ewm(span=5, adjust=False).mean()
-        p_data['ewma_fga']  = p_data['fga'].shift(1).ewm(span=5, adjust=False).mean()
+        # Task 6 — Season boundary: derive season_year from game_date.
+        # NCAA season straddles calendar years (Nov–Apr), so we use the year of
+        # the spring semester: games from Nov–Dec belong to the NEXT calendar year's
+        # season (e.g., Nov 2024 game → season 2025). WNBA/summer leagues use the
+        # plain calendar year.
+        p_data['season_year'] = p_data['game_date'].apply(
+            lambda d: d.year + 1 if d.month >= 10 else d.year
+        )
+
+        has_reb = 'rebounds' in p_data.columns
+        has_ast = 'assists'  in p_data.columns
+        has_fta = 'fta'      in p_data.columns
+        has_tov = 'tov'      in p_data.columns
+
+        # FIX (Task 2 + Task 6): EWMA computed within-season only.
+        # Without season boundary, a player's last_5 at game 1 of 2025-26 would
+        # include their 2024-25 games, carrying stale momentum across the off-season.
+        def _season_ewma(series, season_col, span=5):
+            result = series.copy().astype(float)
+            for season, grp_idx in series.groupby(season_col).groups.items():
+                grp = series.loc[grp_idx]
+                result.loc[grp_idx] = grp.ewm(span=span, adjust=False).mean()
+            return result
+
+        p_data['ewma_pts']  = _season_ewma(p_data['points'],   p_data['season_year'])
+        p_data['ewma_mins'] = _season_ewma(p_data['minutes'],  p_data['season_year'])
+        p_data['ewma_fga']  = _season_ewma(p_data['fga'],      p_data['season_year'])
+        if has_reb:
+            p_data['ewma_reb'] = _season_ewma(p_data['rebounds'], p_data['season_year'])
+        if has_ast:
+            p_data['ewma_ast'] = _season_ewma(p_data['assists'],  p_data['season_year'])
 
         for i in range(5, len(p_data)):
             current_game = p_data.iloc[i]
             history      = p_data.iloc[:i]
-            last_game    = history.iloc[-1]  # EWMA snapshot before tip-off
+            last_game    = history.iloc[-1]
 
             last_5 = history.tail(5)
-            pts_std_last_5 = last_5['points'].std()
-            if pd.isna(pts_std_last_5):
-                pts_std_last_5 = 0
+            last_3 = history.tail(3)
 
-            days_rest = (current_game['game_date'] - history.iloc[-1]['game_date']).days
+            pts_std_last_5 = last_5['points'].std()
+            if pd.isna(pts_std_last_5): pts_std_last_5 = 0.0
+
+            reb_std_last_5 = float(last_5['rebounds'].std()) if has_reb else 0.0
+            if pd.isna(reb_std_last_5): reb_std_last_5 = 0.0
+            ast_std_last_5 = float(last_5['assists'].std()) if has_ast else 0.0
+            if pd.isna(ast_std_last_5): ast_std_last_5 = 0.0
+
+            # FIX (Task 3): cap at 10 — matches features.py, prevents off-season blowup
+            days_rest = min(
+                int((current_game['game_date'] - history.iloc[-1]['game_date']).days),
+                10
+            )
 
             opp_def_rating = get_opponent_defense_vs_position(
                 opponent_name=current_game['opponent'],
@@ -127,37 +153,113 @@ def engineer_features(df):
                 df=history
             )
 
-            features_list.append({
-                'points_target':     current_game['points'],
-                'ewma_pts':          last_game['ewma_pts'],
-                'ewma_mins':         last_game['ewma_mins'],
-                'ewma_fga':          last_game['ewma_fga'],
-                'is_home':           current_game['is_home'],   # from DB, not string parsing
-                'pts_std_last_5':    pts_std_last_5,
-                'days_rest':         days_rest,
-                'opp_def_vs_position': opp_def_rating
-            })
+            # Extended features (Task 1)
+            pts_last_3  = float(last_3['points'].mean())
+            mins_last_3 = max(float(last_3['minutes'].mean()), 1.0)
+            pts_last_5  = float(last_5['points'].mean())
+            mins_last_5 = max(float(last_5['minutes'].mean()), 1.0)
+            fta_last_3  = float(last_3['fta'].mean())      if has_fta else 0.0
+            tov_last_3  = float(last_3['tov'].mean())      if has_tov else 0.0
+            fga_last_3  = float(last_3['fga'].mean())      if 'fga' in last_3.columns else 0.0
+            usg_proxy    = (fga_last_3 + 0.44 * fta_last_3 + tov_last_3) / (mins_last_3 + 1.0)
+            volume_proxy = usg_proxy * mins_last_3
+            form_trend   = (pts_last_3 / mins_last_3) - (pts_last_5 / mins_last_5)
+            # season_avg: expanding mean within current season only (Task 6)
+            cur_season    = current_game['season_year']
+            season_hist   = history[history['season_year'] == cur_season]
+            if season_hist.empty:
+                season_hist = history  # fallback: no same-season history yet
+            season_avg_pts = float(season_hist['points'].mean())
+            season_avg_reb = float(season_hist['rebounds'].mean()) if has_reb else 0.0
+            season_avg_ast = float(season_hist['assists'].mean())  if has_ast else 0.0
 
-    return pd.DataFrame(features_list).dropna()
+            row = {
+                # Targets — all three stats trained from the same feature row
+                'points_target':       float(current_game['points']),
+                'rebounds_target':     float(current_game['rebounds']) if has_reb else np.nan,
+                'assists_target':      float(current_game['assists'])  if has_ast else np.nan,
+                # Core EWMA
+                'ewma_pts':            float(last_game['ewma_pts']),
+                'ewma_mins':           float(last_game['ewma_mins']),
+                'ewma_fga':            float(last_game['ewma_fga']),
+                'ewma_reb':            float(last_game['ewma_reb']) if has_reb else 0.0,
+                'ewma_ast':            float(last_game['ewma_ast']) if has_ast else 0.0,
+                # Context
+                'is_home':             int(current_game['is_home']),
+                'pts_std_last_5':      pts_std_last_5,
+                'reb_std_last_5':      reb_std_last_5,
+                'ast_std_last_5':      ast_std_last_5,
+                'days_rest':           days_rest,
+                'opp_def_vs_position': opp_def_rating,
+                # Extended features
+                'fta_last_3':          fta_last_3,
+                'tov_last_3':          tov_last_3,
+                'volume_proxy':        volume_proxy,
+                'form_trend':          form_trend,
+                'season_avg_pts':      season_avg_pts,
+                'season_avg_reb':      season_avg_reb,
+                'season_avg_ast':      season_avg_ast,
+            }
+            features_list.append(row)
+
+    df_out = pd.DataFrame(features_list)
+    # Drop rows missing any predictor — but keep rows where reb/ast targets are NaN
+    # (those still train the points model). dropna only on shared feature columns.
+    shared_cols = ['ewma_pts', 'ewma_mins', 'ewma_fga', 'is_home', 'pts_std_last_5',
+                   'days_rest', 'opp_def_vs_position']
+    return df_out.dropna(subset=shared_cols)
 
 
-def train_and_evaluate_models(df_features):
-    """Tunes hyperparameters and trains the Quantile Prop Models."""
+# Feature sets per stat — each model only sees features relevant to that prop.
+# Shared context features (is_home, days_rest, etc.) appear in all three.
+STAT_FEATURE_MAP = {
+    'points': [
+        'ewma_pts', 'ewma_mins', 'ewma_fga',
+        'is_home', 'pts_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'fta_last_3', 'tov_last_3', 'volume_proxy', 'form_trend', 'season_avg_pts',
+    ],
+    'rebounds': [
+        'ewma_reb', 'ewma_mins',
+        'is_home', 'reb_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'season_avg_reb',
+    ],
+    'assists': [
+        'ewma_ast', 'ewma_mins',
+        'is_home', 'ast_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'season_avg_ast',
+    ],
+}
+
+# File suffix per stat: points keeps existing names for backwards compat
+STAT_FILE_SUFFIX = {'points': '', 'rebounds': '_reb', 'assists': '_ast'}
+
+
+def train_and_evaluate_models(df_features, stat: str = 'points'):
+    """Tunes hyperparameters and trains Floor/Median/Ceiling quantile models for `stat`.
+
+    stat: 'points' | 'rebounds' | 'assists'
+    Each stat gets its own feature set (STAT_FEATURE_MAP) and file suffix.
+    """
     from sklearn.model_selection import TimeSeriesSplit
     from sklearn.metrics import mean_absolute_error
-    print("🏋️ Tuning Hyperparameters (The AI is testing itself)...")
 
-    feature_cols = [c for c in df_features.columns if c != 'points_target']
-    X = df_features[feature_cols]
-    y = df_features['points_target']
+    target_col   = f'{stat}_target'
+    feature_cols = [c for c in STAT_FEATURE_MAP[stat] if c in df_features.columns]
 
-    # FIX: chronological train/test split — original used random shuffle
-    # which leaked future game outcomes into the training set
-    split_idx = int(len(df_features) * 0.8)
+    df_stat = df_features.dropna(subset=feature_cols + [target_col]).copy()
+    if df_stat.empty:
+        print(f"⚠️  No usable rows for stat='{stat}' — skipping.")
+        return
+
+    X = df_stat[feature_cols]
+    y = df_stat[target_col]
+
+    print(f"\n🏋️ Training [{stat.upper()}] model — {len(df_stat):,} rows, {len(feature_cols)} features")
+
+    split_idx = int(len(df_stat) * 0.8)
     X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
     y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
 
-    # FIX: TimeSeriesSplit instead of random KFold (cv=3)
     tscv = TimeSeriesSplit(n_splits=5)
 
     base_model = GradientBoostingRegressor(loss='quantile', alpha=0.50)
@@ -174,40 +276,41 @@ def train_and_evaluate_models(df_features):
     search.fit(X_train, y_train)
 
     best_params = search.best_params_
-    test_mae = mean_absolute_error(y_test, search.best_estimator_.predict(X_test))
-    print(f"✅ Optimal Math Found: {best_params}")
-    print(f"📊 CV MAE (train):  {-search.best_score_:.2f} points")
-    print(f"📊 Test MAE (held-out): {test_mae:.2f} points")
+    test_mae    = mean_absolute_error(y_test, search.best_estimator_.predict(X_test))
+    print(f"✅ Best params: {best_params}")
+    print(f"📊 CV MAE: {-search.best_score_:.2f}  |  Test MAE: {test_mae:.2f}")
 
-    print("🏗️ Building the Floor, Median, and Ceiling models...")
-    # FIX: wider quantile range — 0.15/0.85 captures true edge cases better
-    # than the tighter 0.25/0.75 which underestimates blowup/blowout games
     model_low  = GradientBoostingRegressor(loss='quantile', alpha=0.15, **best_params).fit(X, y)
     model_mid  = GradientBoostingRegressor(loss='quantile', alpha=0.50, **best_params).fit(X, y)
     model_high = GradientBoostingRegressor(loss='quantile', alpha=0.85, **best_params).fit(X, y)
 
-    # FIX: save feature list alongside each model so Streamlit never guesses column order
     bundle_low  = {'model': model_low,  'features': feature_cols}
     bundle_mid  = {'model': model_mid,  'features': feature_cols}
     bundle_high = {'model': model_high, 'features': feature_cols}
 
-    g = getattr(train_and_evaluate_models, '_gender', 'W')
-    joblib.dump(bundle_low,  f'fmr_plyr_{g.lower()}_floor_model.joblib')
-    joblib.dump(bundle_mid,  f'fmr_plyr_{g.lower()}_median_model.joblib')
-    joblib.dump(bundle_high, f'fmr_plyr_{g.lower()}_ceiling_model.joblib')
+    g      = getattr(train_and_evaluate_models, '_gender', 'W').lower()
+    suffix = STAT_FILE_SUFFIX[stat]
+    joblib.dump(bundle_low,  f'fmr_plyr_{g}{suffix}_floor_model.joblib')
+    joblib.dump(bundle_mid,  f'fmr_plyr_{g}{suffix}_median_model.joblib')
+    joblib.dump(bundle_high, f'fmr_plyr_{g}{suffix}_ceiling_model.joblib')
 
-    print(f"💾 Advanced FMR PLYR [{g}] Models saved to disk!")
+    print(f"💾 [{stat.upper()}] models saved — prefix: fmr_plyr_{g}{suffix}_*.joblib")
 
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument('--gender', default='W', choices=['W', 'M'],
-                        help='W = womens (default), M = mens')
+    parser.add_argument('--gender', default='W', choices=['W', 'M', 'B', 'N'],
+                        help='W = NCAAW (default), M = NCAAM, B = WNBA, N = NBA')
+    parser.add_argument('--stat', default='all', choices=['all', 'points', 'rebounds', 'assists'],
+                        help='Which prop to train (default: all three)')
     args = parser.parse_args()
     g = args.gender.upper()
 
-    df_raw = load_and_prep_data(gender=g)
+    df_raw      = load_and_prep_data(gender=g)
     df_features = engineer_features(df_raw)
-    train_and_evaluate_models._gender = g   # pass gender to save step
-    train_and_evaluate_models(df_features)
+    train_and_evaluate_models._gender = g
+
+    stats = ['points', 'rebounds', 'assists'] if args.stat == 'all' else [args.stat]
+    for s in stats:
+        train_and_evaluate_models(df_features, stat=s)

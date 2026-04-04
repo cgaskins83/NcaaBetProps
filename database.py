@@ -29,6 +29,10 @@ def setup_database():
                 points      INTEGER,
                 rebounds    INTEGER,
                 assists     INTEGER,
+                steals      INTEGER,
+                blocks      INTEGER,
+                threepm     INTEGER,
+                threepa     INTEGER,
                 fga         INTEGER,
                 fgm         INTEGER,
                 fta         INTEGER,
@@ -71,6 +75,10 @@ def _migrate_player_logs(db_name: str):
         'gender':    'TEXT',
         'fgm':       'INTEGER',
         'ftm':       'INTEGER',
+        'steals':    'INTEGER',
+        'blocks':    'INTEGER',
+        'threepm':   'INTEGER',
+        'threepa':   'INTEGER',
     }
 
     with sqlite3.connect(db_name) as conn:
