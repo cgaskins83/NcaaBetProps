@@ -1,23 +1,36 @@
 #!/usr/bin/env bash
 # Render startup script
-# On first deploy (or if DB is on a fresh persistent disk): seed + train.
-# On subsequent deploys: skip seeding, just start the app.
+# Strategy: start Streamlit immediately so Render's health check passes,
+# then seed + train in the background on first run.
+# On subsequent deploys: run daily update (fast) then start.
 
 set -e
 
 DB="ncaa_wbk_props.db"
 
 if [ ! -f "$DB" ]; then
-    echo "=== First run: seeding database ==="
-    python3 seed_nba.py --days 180
-    python3 seed_wnba.py --days 365
-    python3 update_today.py
+    echo "=== First run: seeding in background, starting app immediately ==="
 
-    echo "=== Training models ==="
-    python3 predict_team.py --gender W
-    python3 predict_team.py --gender N
-    python3 predict_matchup.py --gender W
-    python3 predict_matchup.py --gender N
+    # Seed and train in background so Streamlit starts within Render's health check window
+    (
+        echo "[SETUP] Seeding NBA data (90 days)..."
+        python3 seed_nba.py --days 90
+
+        echo "[SETUP] Running daily update for all sports..."
+        python3 update_today.py
+
+        echo "[SETUP] Training NBA models..."
+        python3 predict_team.py --gender N
+        python3 predict_matchup.py --gender N
+
+        echo "[SETUP] Training NCAAW models..."
+        python3 predict_team.py --gender W
+        python3 predict_matchup.py --gender W
+
+        echo "[SETUP] Background setup complete."
+    ) &>> setup.log &
+
+    echo "=== Background setup started (PID $!). Check setup.log for progress. ==="
 else
     echo "=== DB exists — running daily update ==="
     python3 update_today.py
