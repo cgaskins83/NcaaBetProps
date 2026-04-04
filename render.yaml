@@ -9,3 +9,10 @@ services:
       name: fmr-plyr-data
       mountPath: /opt/render/project/src
       sizeGB: 1
+
+  - type: cron
+    name: fmr-plyr-daily-update
+    runtime: python
+    schedule: "0 12 * * *"   # noon UTC = 8am EST, after overnight games are final
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 update_today.py

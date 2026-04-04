@@ -106,6 +106,9 @@ def engineer_features(df):
         has_ast = 'assists'  in p_data.columns
         has_fta = 'fta'      in p_data.columns
         has_tov = 'tov'      in p_data.columns
+        has_stl = 'steals'   in p_data.columns
+        has_blk = 'blocks'   in p_data.columns
+        has_3pm = 'threepm'  in p_data.columns
 
         # FIX (Task 2 + Task 6): EWMA computed within-season only.
         # Without season boundary, a player's last_5 at game 1 of 2025-26 would
@@ -124,6 +127,9 @@ def engineer_features(df):
             p_data['ewma_reb'] = _season_ewma(p_data['rebounds'], p_data['season_year'])
         if has_ast:
             p_data['ewma_ast'] = _season_ewma(p_data['assists'],  p_data['season_year'])
+        if has_stl: p_data['ewma_stl'] = _season_ewma(p_data['steals'],  p_data['season_year'])
+        if has_blk: p_data['ewma_blk'] = _season_ewma(p_data['blocks'],  p_data['season_year'])
+        if has_3pm: p_data['ewma_3pm'] = _season_ewma(p_data['threepm'], p_data['season_year'])
 
         for i in range(5, len(p_data)):
             current_game = p_data.iloc[i]
@@ -140,6 +146,12 @@ def engineer_features(df):
             if pd.isna(reb_std_last_5): reb_std_last_5 = 0.0
             ast_std_last_5 = float(last_5['assists'].std()) if has_ast else 0.0
             if pd.isna(ast_std_last_5): ast_std_last_5 = 0.0
+            stl_std_last_5 = float(last_5['steals'].std())  if has_stl else 0.0
+            blk_std_last_5 = float(last_5['blocks'].std())  if has_blk else 0.0
+            threepm_std_last_5 = float(last_5['threepm'].std()) if has_3pm else 0.0
+            if np.isnan(stl_std_last_5): stl_std_last_5 = 0.0
+            if np.isnan(blk_std_last_5): blk_std_last_5 = 0.0
+            if np.isnan(threepm_std_last_5): threepm_std_last_5 = 0.0
 
             # FIX (Task 3): cap at 10 — matches features.py, prevents off-season blowup
             days_rest = min(
@@ -172,23 +184,35 @@ def engineer_features(df):
             season_avg_pts = float(season_hist['points'].mean())
             season_avg_reb = float(season_hist['rebounds'].mean()) if has_reb else 0.0
             season_avg_ast = float(season_hist['assists'].mean())  if has_ast else 0.0
+            season_avg_stl = float(season_hist['steals'].mean())   if has_stl else 0.0
+            season_avg_blk = float(season_hist['blocks'].mean())   if has_blk else 0.0
+            season_avg_3pm = float(season_hist['threepm'].mean())  if has_3pm else 0.0
 
             row = {
-                # Targets — all three stats trained from the same feature row
+                # Targets — all stats trained from the same feature row
                 'points_target':       float(current_game['points']),
                 'rebounds_target':     float(current_game['rebounds']) if has_reb else np.nan,
                 'assists_target':      float(current_game['assists'])  if has_ast else np.nan,
+                'steals_target':       float(current_game['steals'])   if has_stl else np.nan,
+                'blocks_target':       float(current_game['blocks'])   if has_blk else np.nan,
+                'threepm_target':      float(current_game['threepm'])  if has_3pm else np.nan,
                 # Core EWMA
                 'ewma_pts':            float(last_game['ewma_pts']),
                 'ewma_mins':           float(last_game['ewma_mins']),
                 'ewma_fga':            float(last_game['ewma_fga']),
                 'ewma_reb':            float(last_game['ewma_reb']) if has_reb else 0.0,
                 'ewma_ast':            float(last_game['ewma_ast']) if has_ast else 0.0,
+                'ewma_stl':            float(last_game['ewma_stl']) if has_stl else 0.0,
+                'ewma_blk':            float(last_game['ewma_blk']) if has_blk else 0.0,
+                'ewma_3pm':            float(last_game['ewma_3pm']) if has_3pm else 0.0,
                 # Context
                 'is_home':             int(current_game['is_home']),
                 'pts_std_last_5':      pts_std_last_5,
                 'reb_std_last_5':      reb_std_last_5,
                 'ast_std_last_5':      ast_std_last_5,
+                'stl_std_last_5':      stl_std_last_5,
+                'blk_std_last_5':      blk_std_last_5,
+                'threepm_std_last_5':  threepm_std_last_5,
                 'days_rest':           days_rest,
                 'opp_def_vs_position': opp_def_rating,
                 # Extended features
@@ -199,6 +223,9 @@ def engineer_features(df):
                 'season_avg_pts':      season_avg_pts,
                 'season_avg_reb':      season_avg_reb,
                 'season_avg_ast':      season_avg_ast,
+                'season_avg_stl':      season_avg_stl,
+                'season_avg_blk':      season_avg_blk,
+                'season_avg_3pm':      season_avg_3pm,
             }
             features_list.append(row)
 
@@ -228,10 +255,32 @@ STAT_FEATURE_MAP = {
         'is_home', 'ast_std_last_5', 'days_rest', 'opp_def_vs_position',
         'season_avg_ast',
     ],
+    'steals': [
+        'ewma_stl', 'ewma_mins',
+        'is_home', 'stl_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'season_avg_stl',
+    ],
+    'blocks': [
+        'ewma_blk', 'ewma_mins',
+        'is_home', 'blk_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'season_avg_blk',
+    ],
+    'threepm': [
+        'ewma_3pm', 'ewma_mins', 'ewma_fga',
+        'is_home', 'threepm_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'season_avg_3pm',
+    ],
 }
 
 # File suffix per stat: points keeps existing names for backwards compat
-STAT_FILE_SUFFIX = {'points': '', 'rebounds': '_reb', 'assists': '_ast'}
+STAT_FILE_SUFFIX = {
+    'points':  '',
+    'rebounds': '_reb',
+    'assists':  '_ast',
+    'steals':   '_stl',
+    'blocks':   '_blk',
+    'threepm':  '_3pm',
+}
 
 
 def train_and_evaluate_models(df_features, stat: str = 'points'):
@@ -302,8 +351,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--gender', default='W', choices=['W', 'M', 'B', 'N'],
                         help='W = NCAAW (default), M = NCAAM, B = WNBA, N = NBA')
-    parser.add_argument('--stat', default='all', choices=['all', 'points', 'rebounds', 'assists'],
-                        help='Which prop to train (default: all three)')
+    parser.add_argument('--stat', default='all',
+                        choices=['all', 'points', 'rebounds', 'assists', 'steals', 'blocks', 'threepm'],
+                        help='Which prop to train (default: all)')
     args = parser.parse_args()
     g = args.gender.upper()
 
@@ -311,6 +361,6 @@ if __name__ == "__main__":
     df_features = engineer_features(df_raw)
     train_and_evaluate_models._gender = g
 
-    stats = ['points', 'rebounds', 'assists'] if args.stat == 'all' else [args.stat]
+    stats = ['points', 'rebounds', 'assists', 'steals', 'blocks', 'threepm'] if args.stat == 'all' else [args.stat]
     for s in stats:
         train_and_evaluate_models(df_features, stat=s)

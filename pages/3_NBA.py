@@ -5,11 +5,66 @@ import joblib
 from datetime import datetime
 import numpy as np
 import os
+import uuid
 
 st.set_page_config(page_title="FMR PLYR | NBA Edge Engine", page_icon="🏀", layout="wide")
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(CURRENT_DIR)
+
+# ==========================================
+# 0. PERSISTENT BET LOG (SQLite)
+# ==========================================
+def _db_conn():
+    """Return a connection to the shared DB and ensure bet_log table exists."""
+    db_path = os.path.join(ROOT_DIR, "ncaa_wbk_props.db")
+    conn = sqlite3.connect(db_path)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS bet_log (
+            bet_id       TEXT PRIMARY KEY,
+            logged_at    TEXT,
+            sport        TEXT DEFAULT 'NBA',
+            player       TEXT,
+            stat         TEXT,
+            line         REAL,
+            side         TEXT,
+            odds         INTEGER,
+            stake        REAL,
+            result       TEXT DEFAULT 'Pending',
+            pnl          REAL DEFAULT 0.0,
+            closing_line REAL,
+            clv          REAL
+        )
+    """)
+    conn.commit()
+    return conn
+
+def load_bet_log() -> pd.DataFrame:
+    """Load all NBA bets from the persistent database."""
+    with _db_conn() as conn:
+        try:
+            return pd.read_sql_query(
+                "SELECT * FROM bet_log WHERE sport='NBA' ORDER BY logged_at DESC", conn
+            )
+        except Exception:
+            return pd.DataFrame()
+
+def save_bet(bet: dict):
+    """Insert or replace a bet row."""
+    with _db_conn() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO bet_log
+            (bet_id, logged_at, sport, player, stat, line, side, odds, stake, result, pnl, closing_line, clv)
+            VALUES (:bet_id, :logged_at, :sport, :player, :stat, :line, :side, :odds, :stake,
+                    :result, :pnl, :closing_line, :clv)
+        """, bet)
+
+def update_bet_result(bet_id: str, result: str, pnl: float, closing_line, clv):
+    """Update result/pnl/closing_line/clv for an existing bet."""
+    with _db_conn() as conn:
+        conn.execute("""
+            UPDATE bet_log SET result=?, pnl=?, closing_line=?, clv=? WHERE bet_id=?
+        """, (result, pnl, closing_line, clv, bet_id))
 
 # ==========================================
 # 1. PIPELINE: DATA INGESTION & WASHING
@@ -178,11 +233,14 @@ def load_models():
         md, md_f = _try_load(os.path.join(R, f'{prefix}_median_model.joblib'))
         ce, ce_f = _try_load(os.path.join(R, f'{prefix}_ceiling_model.joblib'))
         return fl, md, ce, fl_f
-    pts  = _trio('fmr_plyr_n')
-    reb  = _trio('fmr_plyr_n_reb')
-    ast  = _trio('fmr_plyr_n_ast')
+    pts    = _trio('fmr_plyr_n')
+    reb    = _trio('fmr_plyr_n_reb')
+    ast    = _trio('fmr_plyr_n_ast')
+    stl    = _trio('fmr_plyr_n_stl')
+    blk    = _trio('fmr_plyr_n_blk')
+    threepm = _trio('fmr_plyr_n_3pm')
     team_model, team_features = _try_load(os.path.join(R, 'fmr_plyr_n_team_model.joblib'))
-    return pts, reb, ast, team_model, team_features
+    return pts, reb, ast, stl, blk, threepm, team_model, team_features
 
 
 # ==========================================
@@ -252,14 +310,29 @@ def get_live_features(p_data, opponent_name, df_full, manual_mins=None):
 
     has_reb = 'rebounds' in p_data.columns
     has_ast = 'assists'  in p_data.columns
+    has_stl = 'steals'   in p_data.columns
+    has_blk = 'blocks'   in p_data.columns
+    has_3pm = 'threepm'  in p_data.columns
     ewma_reb       = float(p_data['rebounds'].ewm(span=5, adjust=False).mean().iloc[-1]) if has_reb else 0.0
     ewma_ast       = float(p_data['assists'].ewm(span=5, adjust=False).mean().iloc[-1])  if has_ast else 0.0
+    ewma_stl       = float(p_data['steals'].ewm(span=5, adjust=False).mean().iloc[-1])   if has_stl else 0.0
+    ewma_blk       = float(p_data['blocks'].ewm(span=5, adjust=False).mean().iloc[-1])   if has_blk else 0.0
+    ewma_3pm       = float(p_data['threepm'].ewm(span=5, adjust=False).mean().iloc[-1])  if has_3pm else 0.0
     reb_std_last_5 = float(last_5['rebounds'].std()) if has_reb else 0.0
     ast_std_last_5 = float(last_5['assists'].std())  if has_ast else 0.0
+    stl_std_last_5 = float(last_5['steals'].std())   if has_stl else 0.0
+    blk_std_last_5 = float(last_5['blocks'].std())   if has_blk else 0.0
+    threepm_std_last_5 = float(last_5['threepm'].std()) if has_3pm else 0.0
     if np.isnan(reb_std_last_5): reb_std_last_5 = 0.0
     if np.isnan(ast_std_last_5): ast_std_last_5 = 0.0
+    if np.isnan(stl_std_last_5): stl_std_last_5 = 0.0
+    if np.isnan(blk_std_last_5): blk_std_last_5 = 0.0
+    if np.isnan(threepm_std_last_5): threepm_std_last_5 = 0.0
     season_avg_reb = float(p_data['rebounds'].mean()) if has_reb else 0.0
     season_avg_ast = float(p_data['assists'].mean())  if has_ast else 0.0
+    season_avg_stl = float(p_data['steals'].mean())   if has_stl else 0.0
+    season_avg_blk = float(p_data['blocks'].mean())   if has_blk else 0.0
+    season_avg_3pm = float(p_data['threepm'].mean())  if has_3pm else 0.0
 
     ewma_mins = manual_mins if manual_mins is not None else float(last_game['ewma_mins'])
 
@@ -279,11 +352,17 @@ def get_live_features(p_data, opponent_name, df_full, manual_mins=None):
         'ewma_fga':            float(last_game['ewma_fga']),
         'ewma_reb':            ewma_reb,
         'ewma_ast':            ewma_ast,
+        'ewma_stl':            ewma_stl,
+        'ewma_blk':            ewma_blk,
+        'ewma_3pm':            ewma_3pm,
         'is_home':             is_home,
         'is_b2b':              is_b2b,
         'pts_std_last_5':      pts_std,
         'reb_std_last_5':      reb_std_last_5,
         'ast_std_last_5':      ast_std_last_5,
+        'stl_std_last_5':      stl_std_last_5,
+        'blk_std_last_5':      blk_std_last_5,
+        'threepm_std_last_5':  threepm_std_last_5,
         'days_rest':           days_rest,
         'opp_def_vs_position': opp_def_rating,
         'opp_pace':            opp_pace,
@@ -294,6 +373,9 @@ def get_live_features(p_data, opponent_name, df_full, manual_mins=None):
         'season_avg_pts':      season_avg_pts,
         'season_avg_reb':      season_avg_reb,
         'season_avg_ast':      season_avg_ast,
+        'season_avg_stl':      season_avg_stl,
+        'season_avg_blk':      season_avg_blk,
+        'season_avg_3pm':      season_avg_3pm,
     }
 
 
@@ -303,10 +385,13 @@ def get_live_features(p_data, opponent_name, df_full, manual_mins=None):
 st.title("🏀 FMR PLYR: NBA Edge Engine")
 st.markdown("Quantile Boosting & Net Rating Architecture — NBA Player Props & Game Spreads.")
 
-_pts_models, _reb_models, _ast_models, model_team, team_features = load_models()
+_pts_models, _reb_models, _ast_models, _stl_models, _blk_models, _3pm_models, model_team, team_features = load_models()
 model_low,     model_mid,     model_high,     player_features = _pts_models
 model_reb_low, model_reb_mid, model_reb_high, reb_features    = _reb_models
 model_ast_low, model_ast_mid, model_ast_high, ast_features    = _ast_models
+model_stl_low, model_stl_mid, model_stl_high, stl_features    = _stl_models
+model_blk_low, model_blk_mid, model_blk_high, blk_features    = _blk_models
+model_3pm_low, model_3pm_mid, model_3pm_high, threepm_features = _3pm_models
 
 df = load_db_data()
 
@@ -332,8 +417,9 @@ if df.empty:
 
 current_team_stats = build_team_database(df)
 
-master_tab1, master_tab2, master_tab3, master_tab4 = st.tabs([
-    "🏀 Player Prop Sniper", "🏟️ Game Spread Predictor", "🎯 PrizePicks Slip", "📊 Bet Tracker"
+master_tab1, master_tab2, master_tab3, master_tab4, master_tab5 = st.tabs([
+    "🏀 Player Prop Sniper", "🏟️ Game Spread Predictor", "🎯 PrizePicks Slip",
+    "📊 Bet Tracker", "📋 Tonight's Slate"
 ])
 
 def _predict(model, features_obj, feat_list):
@@ -448,6 +534,37 @@ with master_tab1:
                 a2.metric("🎯 Median",  f"{ast_median:.1f}")
                 a3.metric("🔥 Ceiling", f"{ast_ceiling:.1f}" if ast_ceiling is not None else "—")
 
+            stl_floor   = _predict(model_stl_low,  ff, stl_features)
+            stl_median  = _predict(model_stl_mid,  ff, stl_features)
+            stl_ceiling = _predict(model_stl_high, ff, stl_features)
+            blk_floor   = _predict(model_blk_low,  ff, blk_features)
+            blk_median  = _predict(model_blk_mid,  ff, blk_features)
+            blk_ceiling = _predict(model_blk_high, ff, blk_features)
+            pm3_floor   = _predict(model_3pm_low,  ff, threepm_features)
+            pm3_median  = _predict(model_3pm_mid,  ff, threepm_features)
+            pm3_ceiling = _predict(model_3pm_high, ff, threepm_features)
+
+            if model_stl_mid is not None:
+                st.markdown("#### Steals")
+                s1, s2, s3 = st.columns(3)
+                s1.metric("Floor",   f"{stl_floor:.1f}"   if stl_floor   is not None else "—")
+                s2.metric("Median",  f"{stl_median:.1f}")
+                s3.metric("Ceiling", f"{stl_ceiling:.1f}" if stl_ceiling is not None else "—")
+
+            if model_blk_mid is not None:
+                st.markdown("#### Blocks")
+                b1, b2, b3 = st.columns(3)
+                b1.metric("Floor",   f"{blk_floor:.1f}"   if blk_floor   is not None else "—")
+                b2.metric("Median",  f"{blk_median:.1f}")
+                b3.metric("Ceiling", f"{blk_ceiling:.1f}" if blk_ceiling is not None else "—")
+
+            if model_3pm_mid is not None:
+                st.markdown("#### 3-Pointers Made")
+                t1, t2, t3 = st.columns(3)
+                t1.metric("Floor",   f"{pm3_floor:.1f}"   if pm3_floor   is not None else "—")
+                t2.metric("Median",  f"{pm3_median:.1f}")
+                t3.metric("Ceiling", f"{pm3_ceiling:.1f}" if pm3_ceiling is not None else "—")
+
             # ── Feature 1: Recent Game Log ──────────────────────────────────
             with st.expander("📅 Last 10 Game Log", expanded=False):
                 log_cols = ['game_date', 'opponent', 'points', 'rebounds', 'assists', 'steals', 'blocks', 'threepm', 'minutes']
@@ -556,7 +673,9 @@ with master_tab1:
                     scan_rows.append({'Line': alt_line, 'Edge': f"{alt_edge:+.1f}", 'Signal': alt_signal, 'Conf %': alt_conf})
                 st.dataframe(pd.DataFrame(scan_rows), use_container_width=True, hide_index=True)
 
-            prop_tab_pts, prop_tab_reb, prop_tab_ast = st.tabs(["🏀 Points", "🔄 Rebounds", "🎯 Assists"])
+            prop_tab_pts, prop_tab_reb, prop_tab_ast, prop_tab_stl, prop_tab_blk, prop_tab_3pm = st.tabs(
+                ["Points", "Rebounds", "Assists", "Steals", "Blocks", "3PM"]
+            )
             with prop_tab_pts:
                 if pred_median is not None: _edge_ui(pred_median, pred_floor, pred_ceiling, 20.5, "n_pts")
                 else: st.info("Train points model: `python predict_team.py --gender N`")
@@ -566,6 +685,15 @@ with master_tab1:
             with prop_tab_ast:
                 if ast_median is not None: _edge_ui(ast_median, ast_floor, ast_ceiling, 4.5, "n_ast")
                 else: st.info("Train assists model: `python predict_team.py --stat assists --gender N`")
+            with prop_tab_stl:
+                if stl_median is not None: _edge_ui(stl_median, stl_floor, stl_ceiling, 1.5, "n_stl")
+                else: st.info("Train steals model: `python predict_team.py --stat steals --gender N`")
+            with prop_tab_blk:
+                if blk_median is not None: _edge_ui(blk_median, blk_floor, blk_ceiling, 0.5, "n_blk")
+                else: st.info("Train blocks model: `python predict_team.py --stat blocks --gender N`")
+            with prop_tab_3pm:
+                if pm3_median is not None: _edge_ui(pm3_median, pm3_floor, pm3_ceiling, 2.5, "n_3pm")
+                else: st.info("Train 3PM model: `python predict_team.py --stat threepm --gender N`")
 
 # ─────────────────────────────────────────────────────────────
 # TAB 2: GAME SPREAD PREDICTOR
@@ -676,8 +804,15 @@ with master_tab3:
         'PTS': (model_low,     model_mid,     model_high,     player_features),
         'REB': (model_reb_low, model_reb_mid, model_reb_high, reb_features),
         'AST': (model_ast_low, model_ast_mid, model_ast_high, ast_features),
+        'STL': (model_stl_low, model_stl_mid, model_stl_high, stl_features),
+        'BLK': (model_blk_low, model_blk_mid, model_blk_high, blk_features),
+        '3PM': (model_3pm_low, model_3pm_mid, model_3pm_high, threepm_features),
     }
-    _DEFAULTS = {'PTS': 20.5, 'REB': 5.5, 'AST': 4.5, 'PRA': 35.5, 'PR': 26.5, 'PA': 24.5, 'RA': 9.5}
+    _DEFAULTS = {
+        'PTS': 20.5, 'REB': 5.5, 'AST': 4.5,
+        'STL': 1.5,  'BLK': 0.5, '3PM': 2.5,
+        'PRA': 35.5, 'PR': 26.5, 'PA': 24.5, 'RA': 9.5,
+    }
 
     slip_results = []
     to_delete    = None
@@ -692,7 +827,7 @@ with master_tab3:
 
         c1, c2, c3, c4 = st.columns([3, 1, 1, 2])
         with c1: player  = st.selectbox("Player", all_players_pp, key=f"nba_p_{idx}")
-        with c2: stat    = st.selectbox("Stat", ["PTS", "REB", "AST", "PRA", "PR", "PA", "RA"], key=f"nba_s_{idx}")
+        with c2: stat    = st.selectbox("Stat", ["PTS", "REB", "AST", "STL", "BLK", "3PM", "PRA", "PR", "PA", "RA"], key=f"nba_s_{idx}")
         with c3: line    = st.number_input("PP Line", value=_DEFAULTS[stat], step=0.5, key=f"nba_l_{idx}")
         with c4:
             opp_sel  = st.selectbox("Opponent (opt)", all_opponents_pp, key=f"nba_o_{idx}")
@@ -832,25 +967,21 @@ with master_tab3:
             st.success("✅ No teammate correlation detected — picks are from different teams.")
 
 # ─────────────────────────────────────────────────────────────
-# TAB 4: BET TRACKER
+# TAB 4: BET TRACKER (persistent via SQLite)
 # ─────────────────────────────────────────────────────────────
 with master_tab4:
-    st.markdown("### 📊 Bet Tracker — Session Bankroll Management")
+    st.markdown("### Bet Tracker — Persistent Bankroll Management")
     st.caption(
-        "Log every bet this session. P&L, ROI, and units are calculated automatically. "
-        "Data persists for the duration of this browser session."
+        "Log every bet. P&L, ROI, CLV, and units are calculated automatically. "
+        "Data persists across sessions in the database."
     )
 
-    # ── Session state init ───────────────────────────────────────────────
-    if 'nba_bet_log' not in st.session_state:
-        st.session_state.nba_bet_log = []   # list of dicts
-
     # ── Log a new bet ────────────────────────────────────────────────────
-    with st.expander("➕ Log New Bet", expanded=True):
+    with st.expander("Log New Bet", expanded=True):
         bc1, bc2, bc3 = st.columns(3)
         with bc1:
             bt_player = st.text_input("Player / Game", placeholder="e.g. LeBron James", key="bt_player")
-            bt_stat   = st.selectbox("Stat / Market", ["PTS", "REB", "AST", "Spread", "Total", "Other"], key="bt_stat")
+            bt_stat   = st.selectbox("Stat / Market", ["PTS", "REB", "AST", "STL", "BLK", "3PM", "Spread", "Total", "Other"], key="bt_stat")
         with bc2:
             bt_line  = st.number_input("Line",  value=20.5, step=0.5, key="bt_line")
             bt_side  = st.radio("Side", ["OVER", "UNDER"], horizontal=True, key="bt_side")
@@ -863,91 +994,282 @@ with master_tab4:
             horizontal=True, key="bt_result"
         )
 
+        # Closing line — shown for all bets; CLV is only meaningful when result is known
+        bt_closing = st.number_input(
+            "Closing Line (optional — for CLV tracking)", value=bt_line, step=0.5, key="bt_closing"
+        )
+
         if st.button("Log Bet", key="bt_log"):
             if not bt_player.strip():
                 st.error("Enter a player or game name before logging.")
             else:
                 if bt_result == "Win":
-                    if bt_odds < 0:
-                        pnl = bt_stake * (100 / abs(bt_odds))
-                    else:
-                        pnl = bt_stake * (bt_odds / 100)
+                    pnl = bt_stake * (100 / abs(bt_odds)) if bt_odds < 0 else bt_stake * (bt_odds / 100)
                 elif bt_result == "Loss":
                     pnl = -bt_stake
-                else:  # Pending or Push
+                else:
                     pnl = 0.0
 
-                st.session_state.nba_bet_log.append({
-                    'Date':   datetime.now().strftime('%Y-%m-%d %H:%M'),
-                    'Player': bt_player.strip(),
-                    'Stat':   bt_stat,
-                    'Line':   bt_line,
-                    'Side':   bt_side,
-                    'Odds':   bt_odds,
-                    'Stake':  bt_stake,
-                    'Result': bt_result,
-                    'P&L':    round(pnl, 2),
+                # CLV: positive = you got a better number than the closing line (good process)
+                if bt_closing != bt_line:
+                    clv = (bt_closing - bt_line) if bt_side == "OVER" else (bt_line - bt_closing)
+                else:
+                    clv = None
+
+                save_bet({
+                    'bet_id':       str(uuid.uuid4()),
+                    'logged_at':    datetime.now().strftime('%Y-%m-%d %H:%M'),
+                    'sport':        'NBA',
+                    'player':       bt_player.strip(),
+                    'stat':         bt_stat,
+                    'line':         bt_line,
+                    'side':         bt_side,
+                    'odds':         bt_odds,
+                    'stake':        bt_stake,
+                    'result':       bt_result,
+                    'pnl':          round(pnl, 2),
+                    'closing_line': bt_closing if bt_closing != bt_line else None,
+                    'clv':          clv,
                 })
                 st.success(f"Bet logged: {bt_player.strip()} {bt_stat} {bt_side} {bt_line} — Result: {bt_result}")
                 st.rerun()
 
-    # ── Running log table ────────────────────────────────────────────────
-    if not st.session_state.nba_bet_log:
-        st.info("No bets logged yet this session. Use the form above to start tracking.")
-    else:
-        log_df = pd.DataFrame(st.session_state.nba_bet_log)
+    # ── Update existing bet ───────────────────────────────────────────────
+    log_df = load_bet_log()
+    pending_df = log_df[log_df['result'] == 'Pending'] if not log_df.empty else pd.DataFrame()
+    if not pending_df.empty:
+        with st.expander("Update Pending Bet Result", expanded=False):
+            pending_ids = pending_df['bet_id'].tolist()
+            pending_labels = [
+                f"{r['player']} {r['stat']} {r['side']} {r['line']} ({r['logged_at']})"
+                for _, r in pending_df.iterrows()
+            ]
+            sel_label = st.selectbox("Select pending bet", pending_labels, key="upd_sel")
+            sel_idx   = pending_labels.index(sel_label)
+            sel_id    = pending_ids[sel_idx]
+            sel_row   = pending_df.iloc[sel_idx]
 
-        # Color-code P&L
+            upd_result  = st.radio("New Result", ["Win", "Loss", "Push"], horizontal=True, key="upd_result")
+            upd_closing = st.number_input("Closing Line", value=float(sel_row['line']), step=0.5, key="upd_closing")
+
+            if st.button("Update Bet", key="upd_submit"):
+                stake = float(sel_row['stake'])
+                odds  = int(sel_row['odds'])
+                if upd_result == "Win":
+                    upd_pnl = stake * (100 / abs(odds)) if odds < 0 else stake * (odds / 100)
+                elif upd_result == "Loss":
+                    upd_pnl = -stake
+                else:
+                    upd_pnl = 0.0
+                side = sel_row['side']
+                orig_line = float(sel_row['line'])
+                upd_clv = (upd_closing - orig_line) if side == "OVER" else (orig_line - upd_closing)
+                update_bet_result(sel_id, upd_result, round(upd_pnl, 2), upd_closing, round(upd_clv, 2))
+                st.success(f"Bet updated: {upd_result}, P&L ${upd_pnl:+.2f}, CLV {upd_clv:+.2f}")
+                st.rerun()
+
+    # ── Running log table ────────────────────────────────────────────────
+    log_df = load_bet_log()
+    if log_df.empty:
+        st.info("No bets logged yet. Use the form above to start tracking.")
+    else:
+        display_cols = ['logged_at', 'player', 'stat', 'line', 'side', 'odds', 'stake', 'result', 'pnl', 'closing_line', 'clv']
+        avail_cols = [c for c in display_cols if c in log_df.columns]
+        display_df = log_df[avail_cols].rename(columns={
+            'logged_at': 'Date', 'player': 'Player', 'stat': 'Stat',
+            'line': 'Line', 'side': 'Side', 'odds': 'Odds', 'stake': 'Stake',
+            'result': 'Result', 'pnl': 'P&L', 'closing_line': 'Closing Line', 'clv': 'CLV',
+        })
+
         def _pnl_color(val):
+            if pd.isna(val): return 'color: #aaaaaa'
             if val > 0:  return 'color: #7fff7f'
             if val < 0:  return 'color: #ff7f7f'
             return 'color: #aaaaaa'
 
-        st.dataframe(
-            log_df.style.applymap(_pnl_color, subset=['P&L']),
-            use_container_width=True,
-            hide_index=True
-        )
+        styled = display_df.style
+        if 'P&L' in display_df.columns:
+            styled = styled.applymap(_pnl_color, subset=['P&L'])
+        if 'CLV' in display_df.columns:
+            styled = styled.applymap(_pnl_color, subset=['CLV'])
+
+        st.dataframe(styled, use_container_width=True, hide_index=True)
 
         # ── Summary statistics ────────────────────────────────────────────
         st.markdown("---")
-        st.markdown("#### 📈 Session Performance Summary")
+        st.markdown("#### Performance Summary")
 
-        settled = log_df[log_df['Result'].isin(['Win', 'Loss'])]
-        total_bets    = len(log_df)
-        settled_bets  = len(settled)
-        wins          = int((settled['Result'] == 'Win').sum())
-        losses        = int((settled['Result'] == 'Loss').sum())
-        win_rate      = (wins / settled_bets * 100) if settled_bets > 0 else 0.0
-        total_staked  = float(log_df['Stake'].sum())
-        total_pnl     = float(log_df['P&L'].sum())
-        roi           = (total_pnl / total_staked * 100) if total_staked > 0 else 0.0
-        unit_size     = float(log_df['Stake'].mean()) if total_bets > 0 else 1.0
-        units_net     = total_pnl / unit_size if unit_size > 0 else 0.0
+        settled = log_df[log_df['result'].isin(['Win', 'Loss'])]
+        total_bets   = len(log_df)
+        settled_bets = len(settled)
+        wins         = int((settled['result'] == 'Win').sum())
+        losses       = int((settled['result'] == 'Loss').sum())
+        win_rate     = (wins / settled_bets * 100) if settled_bets > 0 else 0.0
+        total_staked = float(log_df['stake'].sum())
+        total_pnl    = float(log_df['pnl'].sum())
+        roi          = (total_pnl / total_staked * 100) if total_staked > 0 else 0.0
+        unit_size    = float(log_df['stake'].mean()) if total_bets > 0 else 1.0
+        units_net    = total_pnl / unit_size if unit_size > 0 else 0.0
+
+        clv_series = log_df['clv'].dropna() if 'clv' in log_df.columns else pd.Series([], dtype=float)
+        avg_clv    = float(clv_series.mean()) if len(clv_series) > 0 else None
+        clv_wr     = float((clv_series > 0).mean() * 100) if len(clv_series) > 0 else None
 
         sm1, sm2, sm3, sm4 = st.columns(4)
-        sm1.metric("Total Bets",   f"{total_bets}  ({settled_bets} settled)")
-        sm2.metric("Win Rate",     f"{win_rate:.1f}%",  delta=f"{wins}W – {losses}L")
-        sm3.metric("Net P&L",      f"${total_pnl:+.2f}", delta=f"ROI {roi:+.1f}%")
+        sm1.metric("Total Bets",     f"{total_bets}  ({settled_bets} settled)")
+        sm2.metric("Win Rate",       f"{win_rate:.1f}%",   delta=f"{wins}W – {losses}L")
+        sm3.metric("Net P&L",        f"${total_pnl:+.2f}", delta=f"ROI {roi:+.1f}%")
         sm4.metric("Units Won/Lost", f"{units_net:+.2f}u", delta=f"Avg unit ${unit_size:.2f}")
 
+        if avg_clv is not None:
+            clv1, clv2 = st.columns(2)
+            clv1.metric("Avg CLV", f"{avg_clv:+.2f}",
+                        help="Positive = you consistently beat the closing line (good process)")
+            clv2.metric("CLV Win Rate", f"{clv_wr:.1f}%",
+                        help="% of bets where you got a better number than the closing line")
+
         if total_pnl > 0:
-            st.success(f"You're up ${total_pnl:.2f} ({roi:+.1f}% ROI) this session.")
+            st.success(f"You're up ${total_pnl:.2f} ({roi:+.1f}% ROI).")
         elif total_pnl < 0:
-            st.warning(f"You're down ${abs(total_pnl):.2f} ({roi:.1f}% ROI) this session.")
+            st.warning(f"You're down ${abs(total_pnl):.2f} ({roi:.1f}% ROI).")
         else:
-            st.info("Breakeven this session.")
+            st.info("Breakeven.")
 
         # ── Export + Clear ───────────────────────────────────────────────
         exp_col, clr_col = st.columns([2, 1])
         with exp_col:
-            csv_bytes = log_df.to_csv(index=False).encode()
+            csv_bytes = display_df.to_csv(index=False).encode()
             st.download_button(
-                "⬇️ Export Bets to CSV", data=csv_bytes,
+                "Export Bets to CSV", data=csv_bytes,
                 file_name=f"nba_bets_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
                 mime="text/csv", key="bt_export"
             )
         with clr_col:
-            if st.button("🗑️ Clear All Bets", key="bt_clear"):
-                st.session_state.nba_bet_log = []
+            if st.button("Clear All NBA Bets", key="bt_clear"):
+                with _db_conn() as conn:
+                    conn.execute("DELETE FROM bet_log WHERE sport='NBA'")
                 st.rerun()
+
+# ─────────────────────────────────────────────────────────────
+# TAB 5: TONIGHT'S SLATE
+# ─────────────────────────────────────────────────────────────
+@st.cache_data(ttl=1800)
+def fetch_tonights_slate():
+    """Fetch tonight's NBA games from the ESPN scoreboard API."""
+    import requests
+    today = datetime.now().strftime("%Y%m%d")
+    url = f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={today}"
+    try:
+        data = requests.get(url, timeout=10).json()
+        events = data.get('events', [])
+        games = []
+        for ev in events:
+            comps = ev.get('competitions', [{}])[0]
+            teams = comps.get('competitors', [])
+            if len(teams) == 2:
+                home = next(
+                    (t['team']['displayName'] for t in teams if t.get('homeAway') == 'home'), ''
+                )
+                away = next(
+                    (t['team']['displayName'] for t in teams if t.get('homeAway') == 'away'), ''
+                )
+                status = ev.get('status', {}).get('type', {}).get('name', '')
+                games.append({
+                    'home': home, 'away': away,
+                    'status': status, 'event_id': ev.get('id')
+                })
+        return games
+    except Exception:
+        return []
+
+
+with master_tab5:
+    st.markdown("### Tonight's NBA Slate")
+    st.caption(
+        "Showing players from tonight's NBA slate. "
+        "B2B flag and pace alerts are auto-detected."
+    )
+
+    slate = fetch_tonights_slate()
+
+    if not slate:
+        st.info("No NBA games scheduled today or slate not yet posted.")
+    else:
+        # Build set of all teams playing tonight
+        tonight_teams = set()
+        game_opponents: dict[str, str] = {}  # team -> opponent
+        for g in slate:
+            home_clean = g['home']
+            away_clean = g['away']
+            tonight_teams.add(home_clean)
+            tonight_teams.add(away_clean)
+            game_opponents[home_clean] = away_clean
+            game_opponents[away_clean] = home_clean
+
+        game_summaries = ", ".join(g['away'] + " @ " + g['home'] for g in slate)
+        st.markdown(f"**{len(slate)} game(s) tonight** — {game_summaries}")
+
+        # Optional team filter
+        filter_teams = st.multiselect("Filter by team", sorted(tonight_teams), key="slate_team_filter")
+        sort_by = st.selectbox("Sort by", ["Proj Pts", "Proj Reb", "Proj Ast", "Proj PRA"], key="slate_sort")
+
+        active_teams = filter_teams if filter_teams else sorted(tonight_teams)
+
+        slate_rows = []
+        for team in active_teams:
+            team_rows = df[df['team_name'] == team]
+            if team_rows.empty:
+                continue
+            players_on_team = team_rows['player_name'].unique()
+            opponent = game_opponents.get(team, "")
+            for player in players_on_team:
+                p_data = df[df['player_name'] == player]
+                if len(p_data) < 5:
+                    continue
+                try:
+                    feats = get_live_features(p_data, opponent, df)
+                    proj_pts = _predict(model_mid,     feats, player_features)
+                    proj_reb = _predict(model_reb_mid, feats, reb_features)
+                    proj_ast = _predict(model_ast_mid, feats, ast_features)
+                    proj_pra = None
+                    if proj_pts is not None and proj_reb is not None and proj_ast is not None:
+                        proj_pra = proj_pts + proj_reb + proj_ast
+
+                    is_b2b = feats.get('is_b2b', 0)
+                    opp_pace_val = feats.get('opp_pace', 100.0)
+                    pace_alert = ""
+                    if opp_pace_val > 105:
+                        pace_alert = "Fast"
+                    elif opp_pace_val < 92:
+                        pace_alert = "Slow"
+
+                    slate_rows.append({
+                        'Player':    player,
+                        'Team':      team,
+                        'Opponent':  opponent,
+                        'Proj Pts':  round(proj_pts, 1) if proj_pts is not None else None,
+                        'Proj Reb':  round(proj_reb, 1) if proj_reb is not None else None,
+                        'Proj Ast':  round(proj_ast, 1) if proj_ast is not None else None,
+                        'Proj PRA':  round(proj_pra, 1) if proj_pra is not None else None,
+                        'B2B':       "Yes" if is_b2b else "",
+                        'Pace Alert': pace_alert,
+                    })
+                except Exception:
+                    continue
+
+        if not slate_rows:
+            st.warning("No projectable players found for tonight's slate. Ensure NBA data is seeded.")
+        else:
+            slate_df = pd.DataFrame(slate_rows)
+            sort_col_map = {
+                "Proj Pts":  "Proj Pts",
+                "Proj Reb":  "Proj Reb",
+                "Proj Ast":  "Proj Ast",
+                "Proj PRA":  "Proj PRA",
+            }
+            sort_col = sort_col_map.get(sort_by, "Proj Pts")
+            if sort_col in slate_df.columns:
+                slate_df = slate_df.sort_values(sort_col, ascending=False, na_position='last')
+
+            st.dataframe(slate_df, use_container_width=True, hide_index=True)
+            st.caption(f"{len(slate_df)} players projected across {len(active_teams)} teams.")

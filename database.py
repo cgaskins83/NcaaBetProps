@@ -54,6 +54,25 @@ def setup_database():
             )
         ''')
 
+        # Persistent bet tracking — survives server restarts
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS bet_log (
+                bet_id       TEXT PRIMARY KEY,
+                logged_at    TEXT,
+                sport        TEXT DEFAULT 'NBA',
+                player       TEXT,
+                stat         TEXT,
+                line         REAL,
+                side         TEXT,
+                odds         INTEGER,
+                stake        REAL,
+                result       TEXT DEFAULT 'Pending',
+                pnl          REAL DEFAULT 0.0,
+                closing_line REAL,
+                clv          REAL
+            )
+        ''')
+
         conn.commit()
 
     logging.info("Database schemas verified.")
