@@ -28,4 +28,4 @@ pip-delete-this-directory.txt
 *.swo
 
 # --- STREAMLIT SPECIFIC ---
-.streamlit/config.toml
+# config.toml is tracked so Render picks it up on deploy
