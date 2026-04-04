@@ -384,10 +384,10 @@ st.markdown("Quantile Boosting & Net Rating Architecture — Womens & Mens.")
 _sport_col, _ = st.columns([1, 3])
 with _sport_col:
     selected_gender = st.radio(
-        "Sport", ["🏀 NCAAW", "🏀 NCAAM"],
+        "Sport", ["🏀 NCAA Women", "🏀 NCAA Men"],
         horizontal=True, key="sport_gender"
     )
-_gender = "W" if "NCAAW" in selected_gender else "M"
+_gender = "W" if "Women" in selected_gender else "M"
 
 # Load data filtered to selected gender
 df = load_db_data(gender=_gender)

@@ -21,8 +21,8 @@ st.divider()
 # --- Navigation cards ---
 col1, col2, col3 = st.columns(3)
 with col1:
-    st.page_link("pages/1_NCAAW.py", label="NCAA Women's Basketball", icon="🏀")
-    st.caption("NCAAW player props — points, rebounds, assists, steals, blocks, 3PM")
+    st.page_link("pages/1_NCAA.py", label="NCAA Basketball", icon="🏀")
+    st.caption("Men's & Women's player props — points, rebounds, assists, steals, blocks, 3PM")
 with col2:
     st.page_link("pages/2_WNBA.py", label="WNBA", icon="🏅")
     st.caption("WNBA player props")
@@ -37,7 +37,7 @@ st.subheader("Database Status")
 try:
     with sqlite3.connect(DB_PATH) as conn:
         totals = {}
-        for label, g in [("NCAAW", "W"), ("NCAAM", "M"), ("WNBA", "B"), ("NBA", "N")]:
+        for label, g in [("NCAA W", "W"), ("NCAA M", "M"), ("WNBA", "B"), ("NBA", "N")]:
             row = conn.execute(
                 "SELECT COUNT(*), MAX(game_date) FROM player_logs WHERE gender = ?", (g,)
             ).fetchone()
