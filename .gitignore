@@ -1,8 +1,8 @@
 # --- DATA & MODELS (The Heavy Stuff) ---
-# Do NOT upload these; they are too large and change too often
+# .db files stay local — too large and change too often
 *.db
 *.sqlite3
-*.joblib
+# .joblib models are committed so Render always has them without retraining
 
 # --- PYTHON & ENVIRONMENT ---
 __pycache__/
