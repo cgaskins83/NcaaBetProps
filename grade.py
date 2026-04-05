@@ -12,8 +12,7 @@ import uuid
 import os
 from datetime import datetime, date
 
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH  = os.path.join(ROOT_DIR, "ncaa_wbk_props.db")
+from config import DB_NAME as DB_PATH
 
 # Stat column name in player_logs for each tracked stat
 STAT_COL_MAP = {

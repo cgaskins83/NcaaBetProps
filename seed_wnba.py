@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from database import setup_database
 from scraper import NCAAScraper
 
-DB_NAME = "ncaa_wbk_props.db"
+from config import DB_NAME
 
 
 def seed_wnba_data(lookback_days: int = 120):

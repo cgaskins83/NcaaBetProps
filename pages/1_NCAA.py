@@ -26,7 +26,7 @@ ROOT_DIR = os.path.dirname(CURRENT_DIR)
 @st.cache_data(ttl=3600)
 def load_db_data(gender: str = None):
     """Load player logs. gender='W' or 'M' filters to that sport; None loads all."""
-    db_path = os.path.join(ROOT_DIR, "ncaa_wbk_props.db")
+    from config import DB_NAME as db_path
     conn = sqlite3.connect(db_path)
     df = pd.read_sql_query("SELECT * FROM player_logs", conn)
     conn.close()

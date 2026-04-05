@@ -6,8 +6,11 @@
 
 set -e
 
-DB="ncaa_wbk_props.db"
+DB="${DB_PATH:-ncaa_wbk_props.db}"
 LOG="setup.log"
+
+# Ensure the persistent disk directory exists
+mkdir -p "$(dirname "$DB")"
 
 if [ ! -f "$DB" ]; then
     echo "=== First run: seeding in background, starting app immediately ==="

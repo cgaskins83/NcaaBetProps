@@ -16,7 +16,7 @@ handler = logging.StreamHandler(sys.stdout)
 handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
 root.addHandler(handler)
 
-DB_NAME = "ncaa_wbk_props.db"
+from config import DB_NAME
 
 
 def get_existing_game_ids() -> set:

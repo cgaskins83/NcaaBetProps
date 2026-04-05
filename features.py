@@ -13,7 +13,7 @@ if not root.handlers:
     handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
     root.addHandler(handler)
 
-DB_NAME = "ncaa_wbk_props.db"
+from config import DB_NAME
 
 # Only drop rows missing these columns — much more surgical than blanket dropna()
 REQUIRED_COLS = [

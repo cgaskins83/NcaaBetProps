@@ -13,7 +13,7 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout)]
 )
 
-DB_NAME = "ncaa_wbk_props.db"
+from config import DB_NAME
 
 def get_existing_game_ids():
     """Checks the DB so we don't scrape the same game twice."""

@@ -10,7 +10,8 @@ st.set_page_config(
 )
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH  = os.path.join(ROOT_DIR, "ncaa_wbk_props.db")
+import sys; sys.path.insert(0, ROOT_DIR)
+from config import DB_NAME as DB_PATH
 LOG_PATH = os.path.join(ROOT_DIR, "setup.log")
 
 st.title("FMR PLYR")

@@ -20,7 +20,7 @@ ROOT_DIR = os.path.dirname(CURRENT_DIR)
 # ==========================================
 def _db_conn():
     """Return a connection to the shared DB and ensure bet_log table exists."""
-    db_path = os.path.join(ROOT_DIR, "ncaa_wbk_props.db")
+    from config import DB_NAME as db_path
     conn = sqlite3.connect(db_path)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS bet_log (
@@ -75,7 +75,7 @@ def update_bet_result(bet_id: str, result: str, pnl: float, closing_line, clv):
 @st.cache_data(ttl=3600)
 def load_db_data():
     """Load NBA player logs (gender='N')."""
-    db_path = os.path.join(ROOT_DIR, "ncaa_wbk_props.db")
+    from config import DB_NAME as db_path
     conn = sqlite3.connect(db_path)
     df = pd.read_sql_query("SELECT * FROM player_logs WHERE gender = 'N'", conn)
     conn.close()
