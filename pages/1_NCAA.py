@@ -391,6 +391,14 @@ _gender = "W" if "Women" in selected_gender else "M"
 
 # Load data filtered to selected gender
 df = load_db_data(gender=_gender)
+
+if df.empty:
+    st.warning(
+        "**No data found for this sport yet.** The database is still being seeded in the background.\n\n"
+        "Check the **Setup Log** on the Home page for progress — this typically takes 10–20 minutes on first deploy."
+    )
+    st.stop()
+
 current_team_stats = build_team_database(df, gender=_gender)
 _all_models = load_models()
 _g_models   = _all_models[_gender]
