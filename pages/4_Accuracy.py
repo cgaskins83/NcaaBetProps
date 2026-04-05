@@ -4,7 +4,11 @@ import numpy as np
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from grade import load_predictions, grade_pending_predictions
+from grade import load_predictions as _load_predictions, grade_pending_predictions
+
+@st.cache_data(ttl=300)   # re-reads DB at most every 5 minutes
+def load_predictions():
+    return _load_predictions()
 
 st.set_page_config(page_title="FMR PLYR | Model Accuracy", page_icon="📊", layout="wide")
 
@@ -16,7 +20,7 @@ if st.button("🔄 Grade Pending Predictions Now", type="secondary"):
     n = grade_pending_predictions()
     if n:
         st.success(f"Graded {n} prediction(s).")
-        st.cache_data.clear()
+        load_predictions.clear()  # invalidate cache so table updates immediately
     else:
         st.info("No new results to grade yet — check back after tonight's games.")
 

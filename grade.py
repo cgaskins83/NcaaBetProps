@@ -1,9 +1,6 @@
 """
 grade.py — Model prediction tracking and auto-grading.
 
-Usage:
-  from grade import save_prediction, grade_pending_predictions, get_db_conn
-
 Flow:
   1. User clicks "Track Prediction" on any player card → save_prediction()
   2. update_today.py calls grade_pending_predictions() after each sport update
@@ -28,6 +25,9 @@ STAT_COL_MAP = {
     "threepm":  "threepm",
 }
 
+# Module-level sentinel — table is created once per Python process, not on every call
+_table_ready = False
+
 
 def get_db_conn():
     conn = sqlite3.connect(DB_PATH)
@@ -36,6 +36,9 @@ def get_db_conn():
 
 
 def ensure_table():
+    global _table_ready
+    if _table_ready:
+        return
     with get_db_conn() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS model_predictions (
@@ -58,6 +61,11 @@ def ensure_table():
                 graded_at    TEXT
             )
         """)
+    _table_ready = True
+
+
+# Run once at import time — no repeated DB pings on function calls
+ensure_table()
 
 
 def save_prediction(sport: str, player: str, team: str, opponent: str,
@@ -68,7 +76,6 @@ def save_prediction(sport: str, player: str, team: str, opponent: str,
     Log a model prediction. Call when user clicks "Track Prediction".
     Returns the pred_id so UI can confirm the save.
     """
-    ensure_table()
     if pred_median is None:
         return None
 
@@ -100,20 +107,18 @@ def grade_pending_predictions():
     Looks up actual stat values from player_logs and grades Pending predictions.
     Returns count of newly graded predictions.
     """
-    ensure_table()
     graded = 0
 
     with get_db_conn() as conn:
-        pending = conn.execute("""
-            SELECT * FROM model_predictions WHERE result = 'Pending'
-        """).fetchall()
+        pending = conn.execute(
+            "SELECT * FROM model_predictions WHERE result = 'Pending'"
+        ).fetchall()
 
         for pred in pending:
             stat_col = STAT_COL_MAP.get(pred['stat'])
             if not stat_col:
                 continue
 
-            # Find the actual game — match player + opponent, on or after game_date
             row = conn.execute(f"""
                 SELECT {stat_col} as actual_val
                 FROM player_logs
@@ -152,9 +157,8 @@ def grade_pending_predictions():
 
 
 def load_predictions():
-    """Return all predictions as a DataFrame."""
+    """Return all predictions as a DataFrame. Cached at the call site with st.cache_data."""
     import pandas as pd
-    ensure_table()
     with get_db_conn() as conn:
         return pd.read_sql_query(
             "SELECT * FROM model_predictions ORDER BY saved_at DESC", conn
