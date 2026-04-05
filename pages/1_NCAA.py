@@ -250,7 +250,7 @@ def load_models():
     if team_model_w is None:
         team_model_w, team_features_w = _try_load(os.path.join(R, 'fmr_plyr_team_model.joblib'))
     if team_model_m is None:
-        team_model_m, team_features_m = (team_model_w, team_features_w)
+        team_model_m, team_features_m = (None, None)  # don't fall back to W — rating scales differ
 
     return {
         'W': {'pts': w_pts, 'reb': w_reb, 'ast': w_ast,
@@ -441,6 +441,9 @@ with master_tab1:
         row  = [features_obj.get(f, 0.0) for f in cols]
         return model.predict(pd.DataFrame([row], columns=cols))[0]
 
+    def _safe_round(val, digits=1):
+        return round(val, digits) if val is not None else None
+
     if selected_player == "Full Team":
         st.markdown(f"### 🏀 {selected_team} - Roster Projections")
         team_projections = []
@@ -449,15 +452,15 @@ with master_tab1:
             if len(p_data) < 5: continue
             try:
                 feats = get_live_features(p_data, selected_opp, df, gender=_gender)
-                row = {"Player": player, "Proj. Mins": round(feats['ewma_mins'], 1)}
+                row = {"Player": player, "Proj. Mins": _safe_round(feats['ewma_mins'])}
                 if model_low:
-                    row["🧊 Pts Floor"]  = round(_predict(model_low,     feats, player_features), 1)
-                    row["🎯 Pts Median"] = round(_predict(model_mid,     feats, player_features), 1)
-                    row["🔥 Pts Ceil"]   = round(_predict(model_high,    feats, player_features), 1)
+                    row["🧊 Pts Floor"]  = _safe_round(_predict(model_low,     feats, player_features))
+                    row["🎯 Pts Median"] = _safe_round(_predict(model_mid,     feats, player_features))
+                    row["🔥 Pts Ceil"]   = _safe_round(_predict(model_high,    feats, player_features))
                 if model_reb_mid:
-                    row["🎯 Reb"]        = round(_predict(model_reb_mid, feats, reb_features),    1)
+                    row["🎯 Reb"]        = _safe_round(_predict(model_reb_mid, feats, reb_features))
                 if model_ast_mid:
-                    row["🎯 Ast"]        = round(_predict(model_ast_mid, feats, ast_features),    1)
+                    row["🎯 Ast"]        = _safe_round(_predict(model_ast_mid, feats, ast_features))
                 team_projections.append(row)
             except Exception:
                 continue

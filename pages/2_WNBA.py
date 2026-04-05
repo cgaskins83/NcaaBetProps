@@ -300,6 +300,9 @@ with master_tab1:
     all_opponents   = sorted(df['opponent'].unique())
     selected_opp    = st.sidebar.selectbox("Select Opponent", all_opponents, key="w_opp")
 
+    def _safe_round(val, digits=1):
+        return round(val, digits) if val is not None else None
+
     if model_low is None:
         st.info("Train WNBA models: `python3 predict_team.py --gender B`")
     elif selected_player == "Full Team":
@@ -310,15 +313,15 @@ with master_tab1:
             if len(p_data) < 5: continue
             try:
                 feats = get_live_features(p_data, selected_opp, df)
-                row   = {"Player": player, "Proj. Mins": round(feats['ewma_mins'], 1)}
+                row   = {"Player": player, "Proj. Mins": _safe_round(feats['ewma_mins'])}
                 if model_low:
-                    row["🧊 Pts Floor"]  = round(_predict(model_low,     feats, player_features), 1)
-                    row["🎯 Pts Median"] = round(_predict(model_mid,     feats, player_features), 1)
-                    row["🔥 Pts Ceil"]   = round(_predict(model_high,    feats, player_features), 1)
+                    row["🧊 Pts Floor"]  = _safe_round(_predict(model_low,     feats, player_features))
+                    row["🎯 Pts Median"] = _safe_round(_predict(model_mid,     feats, player_features))
+                    row["🔥 Pts Ceil"]   = _safe_round(_predict(model_high,    feats, player_features))
                 if model_reb_mid:
-                    row["🎯 Reb"]        = round(_predict(model_reb_mid, feats, reb_features),    1)
+                    row["🎯 Reb"]        = _safe_round(_predict(model_reb_mid, feats, reb_features))
                 if model_ast_mid:
-                    row["🎯 Ast"]        = round(_predict(model_ast_mid, feats, ast_features),    1)
+                    row["🎯 Ast"]        = _safe_round(_predict(model_ast_mid, feats, ast_features))
                 rows.append(row)
             except Exception:
                 continue

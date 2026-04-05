@@ -51,7 +51,7 @@ else
     # Retrain in background if any model files are missing
     (
         NEEDS_TRAIN=0
-        for g in n w m; do
+        for g in n w m b; do
             for stat in "" "_reb" "_ast"; do
                 for tier in floor median ceiling; do
                     if [ ! -f "fmr_plyr_${g}${stat}_${tier}_model.joblib" ]; then

@@ -75,7 +75,7 @@ def update_daily(force_refresh=False, sport_path='womens-college-basketball', ge
                 try:
                     with sqlite3.connect(DB_NAME) as conn:
                         # Clean out old version if it exists to prevent duplicates
-                        conn.execute(f"DELETE FROM player_logs WHERE game_id = '{g_id}'")
+                        conn.execute("DELETE FROM player_logs WHERE game_id = ?", (g_id,))
                         
                         # Save the new data
                         df.to_sql('player_logs', conn, if_exists='append', index=False)
