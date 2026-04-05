@@ -4,6 +4,7 @@ import logging
 import sys
 from datetime import datetime, timedelta
 from scraper import NCAAScraper
+from grade import grade_pending_predictions
 
 # Setup logging
 logging.basicConfig(
@@ -85,6 +86,14 @@ def update_daily(force_refresh=False, sport_path='womens-college-basketball', ge
                     logging.error(f"   ❌ Database error: {e}")
 
     logging.info(f"🏁 UPDATE COMPLETE! Total new rows processed: {new_records_count}")
+
+    # Auto-grade any tracked predictions that now have actual results
+    try:
+        graded = grade_pending_predictions()
+        if graded:
+            logging.info(f"✅ Auto-graded {graded} model prediction(s).")
+    except Exception as e:
+        logging.warning(f"⚠️  Prediction grading failed (non-fatal): {e}")
 
 if __name__ == "__main__":
     # Usage: 'python update_today.py' or 'python update_today.py --force'

@@ -19,7 +19,7 @@ st.markdown("AI-powered player prop predictions with Floor / Median / Ceiling qu
 st.divider()
 
 # --- Navigation cards ---
-col1, col2, col3 = st.columns(3)
+col1, col2, col3, col4 = st.columns(4)
 with col1:
     st.page_link("pages/1_NCAA.py", label="NCAA Basketball", icon="🏀")
     st.caption("Men's & Women's player props — points, rebounds, assists, steals, blocks, 3PM")
@@ -29,6 +29,9 @@ with col2:
 with col3:
     st.page_link("pages/3_NBA.py", label="NBA", icon="🏆")
     st.caption("NBA player props — full slate, PrizePicks edge finder, CLV tracker")
+with col4:
+    st.page_link("pages/4_Accuracy.py", label="Model Accuracy", icon="📊")
+    st.caption("Calibration dashboard — hit rate by edge size, sport, and stat type")
 
 st.divider()
 

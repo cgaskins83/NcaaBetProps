@@ -2,10 +2,13 @@ import streamlit as st
 import pandas as pd
 import sqlite3
 import joblib
-from datetime import datetime
+from datetime import datetime, date
 import numpy as np
 import os
 import uuid
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from grade import save_prediction
 
 st.set_page_config(page_title="FMR PLYR | NBA Edge Engine", page_icon="🏀", layout="wide")
 
@@ -595,7 +598,35 @@ with master_tab1:
                     st.caption(f"Row color vs projected median of {pred_median:.1f} pts — "
                                "green = beat it, red = missed.")
 
+            # ── Track Prediction ───────────────────────────────────────────
             st.markdown("---")
+            with st.expander("📌 Track This Prediction (auto-grades after game)", expanded=False):
+                tr1, tr2 = st.columns(2)
+                track_stat = tr1.selectbox("Stat to track", ["points","rebounds","assists","steals","blocks","threepm"], key="trk_stat_n")
+                track_line = tr2.number_input("Prop line", value=20.5, step=0.5, key="trk_line_n")
+                stat_pred_map = {
+                    "points": (pred_median, pred_floor, pred_ceiling),
+                    "rebounds": (reb_median, reb_floor, reb_ceiling),
+                    "assists": (ast_median, ast_floor, ast_ceiling),
+                    "steals": (stl_median, stl_floor, stl_ceiling),
+                    "blocks": (blk_median, blk_floor, blk_ceiling),
+                    "threepm": (pm3_median, pm3_floor, pm3_ceiling),
+                }
+                t_med, t_fl, t_ce = stat_pred_map.get(track_stat, (None, None, None))
+                if t_med is not None:
+                    st.caption(f"Model median: **{t_med:.1f}** | Edge vs line: **{t_med - track_line:+.1f}**")
+                if st.button("Save Prediction", key="trk_save_n"):
+                    if t_med is None:
+                        st.warning("No model prediction available for that stat.")
+                    else:
+                        pid = save_prediction(
+                            sport="NBA", player=selected_player,
+                            team=selected_team, opponent=selected_opp,
+                            stat=track_stat, line=track_line,
+                            pred_floor=t_fl, pred_median=t_med, pred_ceiling=t_ce,
+                        )
+                        st.success(f"Tracked — will auto-grade after tonight's game. (ID: {pid[:8]})")
+
             st.subheader("⚖️ The Edge Calculator")
 
             def _edge_ui(med, fl, ce, default_line, key):

@@ -5,6 +5,9 @@ import joblib
 from datetime import datetime
 import numpy as np
 import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from grade import save_prediction
 from tournament_utils import (
     is_tournament_period, is_conference_tourney_period,
     get_tournament_game_flag, adjust_tournament_prediction,
@@ -528,8 +531,34 @@ with master_tab1:
                 a2.metric("🎯 Median",  f"{ast_median:.1f}"  if ast_median  is not None else "—")
                 a3.metric("🔥 Ceiling", f"{ast_ceiling:.1f}" if ast_ceiling is not None else "—")
 
-            # Edge Calculator
+            # ── Track Prediction ───────────────────────────────────────────
             st.markdown("---")
+            with st.expander("📌 Track This Prediction (auto-grades after game)", expanded=False):
+                tr1, tr2 = st.columns(2)
+                track_stat = tr1.selectbox("Stat to track", ["points","rebounds","assists"], key="trk_stat_nc")
+                track_line = tr2.number_input("Prop line", value=15.5, step=0.5, key="trk_line_nc")
+                stat_pred_map_nc = {
+                    "points":   (pred_median,  pred_floor,   pred_ceiling),
+                    "rebounds": (reb_median,   reb_floor,    reb_ceiling),
+                    "assists":  (ast_median,   ast_floor,    ast_ceiling),
+                }
+                t_med, t_fl, t_ce = stat_pred_map_nc.get(track_stat, (None, None, None))
+                if t_med is not None:
+                    st.caption(f"Model median: **{t_med:.1f}** | Edge vs line: **{t_med - track_line:+.1f}**")
+                if st.button("Save Prediction", key="trk_save_nc"):
+                    if t_med is None:
+                        st.warning("No model prediction available for that stat.")
+                    else:
+                        sport_label = "NCAAW" if _gender == "W" else "NCAAM"
+                        pid = save_prediction(
+                            sport=sport_label, player=selected_player,
+                            team=selected_team, opponent=selected_opp,
+                            stat=track_stat, line=track_line,
+                            pred_floor=t_fl, pred_median=t_med, pred_ceiling=t_ce,
+                        )
+                        st.success(f"Tracked — will auto-grade after game. (ID: {pid[:8]})")
+
+            # Edge Calculator
             st.subheader("⚖️ The Edge Calculator")
             prop_tab_pts, prop_tab_reb, prop_tab_ast = st.tabs(
                 ["🏀 Points", "🔄 Rebounds", "🎯 Assists"]

@@ -1,0 +1,175 @@
+import streamlit as st
+import pandas as pd
+import numpy as np
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from grade import load_predictions, grade_pending_predictions
+
+st.set_page_config(page_title="FMR PLYR | Model Accuracy", page_icon="📊", layout="wide")
+
+st.title("📊 Model Accuracy & Calibration")
+st.caption("Tracks every saved prediction against actual results. The only honest measure of whether the model is working.")
+
+# ── Manual grade trigger ───────────────────────────────────────────────────
+if st.button("🔄 Grade Pending Predictions Now", type="secondary"):
+    n = grade_pending_predictions()
+    if n:
+        st.success(f"Graded {n} prediction(s).")
+        st.cache_data.clear()
+    else:
+        st.info("No new results to grade yet — check back after tonight's games.")
+
+st.divider()
+
+# ── Load data ──────────────────────────────────────────────────────────────
+df = load_predictions()
+
+if df.empty:
+    st.info(
+        "No predictions tracked yet.\n\n"
+        "Go to any player card on the NBA, NCAA, or WNBA pages and click "
+        "**📌 Track This Prediction** before the game tips off."
+    )
+    st.stop()
+
+# ── Filters ────────────────────────────────────────────────────────────────
+f1, f2, f3 = st.columns(3)
+sport_opts = ["All"] + sorted(df['sport'].dropna().unique().tolist())
+stat_opts  = ["All"] + sorted(df['stat'].dropna().unique().tolist())
+sport_sel  = f1.selectbox("Sport",  sport_opts,  key="acc_sport")
+stat_sel   = f2.selectbox("Stat",   stat_opts,   key="acc_stat")
+show_only  = f3.selectbox("Show",   ["All", "Graded only", "Pending only"], key="acc_show")
+
+view = df.copy()
+if sport_sel != "All": view = view[view['sport'] == sport_sel]
+if stat_sel  != "All": view = view[view['stat']  == stat_sel]
+if show_only == "Graded only":  view = view[~view['result'].isin(['Pending'])]
+if show_only == "Pending only": view = view[view['result'] == 'Pending']
+
+# ── Classify hit/miss ──────────────────────────────────────────────────────
+graded = view[view['result'].isin(['Over Hit','Under Hit','Over Miss','Under Miss','Push'])]
+hit    = graded[graded['result'].isin(['Over Hit','Under Hit'])]
+miss   = graded[graded['result'].isin(['Over Miss','Under Miss'])]
+push   = graded[graded['result'] == 'Push']
+
+total_graded = len(graded)
+hit_rate     = len(hit) / total_graded * 100 if total_graded > 0 else None
+avg_edge     = float(view['edge'].dropna().mean()) if not view['edge'].dropna().empty else None
+
+# ── Top-line metrics ───────────────────────────────────────────────────────
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Total Tracked",   len(view))
+m2.metric("Graded",          total_graded,
+          delta=f"{len(view) - total_graded} pending")
+m3.metric("Hit Rate",
+          f"{hit_rate:.1f}%" if hit_rate is not None else "—",
+          delta=f"{len(hit)}W – {len(miss)}L – {len(push)}P" if total_graded > 0 else None)
+m4.metric("Avg Edge",
+          f"{avg_edge:+.2f}" if avg_edge is not None else "—",
+          help="Avg model median minus prop line — positive = model projects over the line")
+
+st.divider()
+
+# ── Calibration table — hit rate by edge bucket ────────────────────────────
+if total_graded >= 5:
+    st.subheader("📐 Calibration — Hit Rate by Edge Size")
+    st.caption("Does a bigger edge actually mean a higher hit rate? This tells you whether to trust the model's conviction.")
+
+    def edge_bucket(e):
+        if e is None or pd.isna(e): return "Unknown"
+        ae = abs(e)
+        if ae < 1.0:   return "0–1 (Marginal)"
+        if ae < 2.0:   return "1–2 (Lean)"
+        if ae < 3.5:   return "2–3.5 (Edge)"
+        if ae < 6.0:   return "3.5–6 (Strong)"
+        return "6+ (Elite)"
+
+    bucket_order = ["0–1 (Marginal)","1–2 (Lean)","2–3.5 (Edge)","3.5–6 (Strong)","6+ (Elite)"]
+
+    graded['bucket'] = graded['edge'].apply(edge_bucket)
+    cal = (graded.groupby('bucket')
+           .apply(lambda g: pd.Series({
+               'Predictions': len(g),
+               'Hits': g['result'].isin(['Over Hit','Under Hit']).sum(),
+               'Hit Rate': f"{g['result'].isin(['Over Hit','Under Hit']).mean()*100:.1f}%",
+               'Avg Edge': f"{g['edge'].abs().mean():+.2f}",
+           }))
+           .reset_index())
+    # Sort by bucket order
+    cal['_ord'] = cal['bucket'].apply(lambda b: bucket_order.index(b) if b in bucket_order else 99)
+    cal = cal.sort_values('_ord').drop(columns='_ord').rename(columns={'bucket':'Edge Bucket'})
+
+    def _color_hitrate(val):
+        try:
+            v = float(str(val).replace('%',''))
+            if v >= 65:  return 'color: #4ade80; font-weight: bold'
+            if v >= 55:  return 'color: #fbbf24'
+            return 'color: #f87171'
+        except Exception:
+            return ''
+
+    st.dataframe(
+        cal.style.applymap(_color_hitrate, subset=['Hit Rate']),
+        use_container_width=True, hide_index=True
+    )
+    st.divider()
+
+# ── Hit rate by sport ──────────────────────────────────────────────────────
+if total_graded >= 5:
+    sp1, sp2 = st.columns(2)
+
+    with sp1:
+        st.subheader("By Sport")
+        by_sport = (graded.groupby('sport')
+                    .apply(lambda g: pd.Series({
+                        'Predictions': len(g),
+                        'Hit Rate': f"{g['result'].isin(['Over Hit','Under Hit']).mean()*100:.1f}%",
+                    }))
+                    .reset_index().rename(columns={'sport':'Sport'}))
+        st.dataframe(by_sport, use_container_width=True, hide_index=True)
+
+    with sp2:
+        st.subheader("By Stat")
+        by_stat = (graded.groupby('stat')
+                   .apply(lambda g: pd.Series({
+                       'Predictions': len(g),
+                       'Hit Rate': f"{g['result'].isin(['Over Hit','Under Hit']).mean()*100:.1f}%",
+                   }))
+                   .reset_index().rename(columns={'stat':'Stat'}))
+        st.dataframe(by_stat, use_container_width=True, hide_index=True)
+
+    st.divider()
+
+# ── Full prediction log ────────────────────────────────────────────────────
+st.subheader("Full Prediction Log")
+
+display = view[[
+    'saved_at','sport','player','opponent','stat',
+    'line','pred_floor','pred_median','pred_ceiling',
+    'edge','signal','actual_val','result'
+]].rename(columns={
+    'saved_at':'Date','sport':'Sport','player':'Player',
+    'opponent':'Opp','stat':'Stat','line':'Line',
+    'pred_floor':'Floor','pred_median':'Median','pred_ceiling':'Ceiling',
+    'edge':'Edge','signal':'Signal','actual_val':'Actual','result':'Result',
+})
+
+def _color_result(val):
+    if val in ('Over Hit','Under Hit'):  return 'color: #4ade80; font-weight: bold'
+    if val in ('Over Miss','Under Miss'): return 'color: #f87171'
+    if val == 'Push':                     return 'color: #fbbf24'
+    return 'color: #9ca3af'
+
+st.dataframe(
+    display.style.applymap(_color_result, subset=['Result']),
+    use_container_width=True, hide_index=True
+)
+
+# ── Export ─────────────────────────────────────────────────────────────────
+csv = display.to_csv(index=False).encode()
+st.download_button(
+    "Export to CSV", data=csv,
+    file_name=f"model_predictions_{pd.Timestamp.now().strftime('%Y%m%d')}.csv",
+    mime="text/csv"
+)
