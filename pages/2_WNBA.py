@@ -269,12 +269,8 @@ model_ast_low, model_ast_mid, model_ast_high, ast_features    = _ast_models
 df = load_db_data()
 
 if df.empty:
-    st.warning(
-        "**No WNBA data found.** Seed historical data first:\n\n"
-        "```bash\npython seed_wnba.py --days 340\n"
-        "python3 predict_team.py --gender B\n"
-        "python3 predict_matchup.py --gender B\n```"
-    )
+    st.info("**WNBA data is being seeded in the background** (3 seasons, ~1,095 days). "
+            "This takes a few minutes on first deploy — refresh the page shortly.")
     st.stop()
 
 current_team_stats = build_team_database(df)

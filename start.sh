@@ -25,8 +25,8 @@ if [ ! -f "$DB" ]; then
         echo "[SETUP] Seeding NCAAM historical data..."
         python3 seed_ncaam.py
 
-        echo "[SETUP] Seeding WNBA historical data..."
-        python3 seed_wnba.py
+        echo "[SETUP] Seeding WNBA historical data (3 seasons)..."
+        python3 seed_wnba.py --days 1095
 
         echo "[SETUP] Running daily update for all sports..."
         python3 update_today.py
