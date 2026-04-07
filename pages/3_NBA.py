@@ -87,6 +87,19 @@ def load_db_data():
     df['team_name']   = df['team_name'].str.strip()
     df['opponent']    = df['opponent'].str.strip()
 
+    # Filter out non-NBA teams (China games, All-Star game, etc.)
+    NBA_TEAMS = {
+        "Atlanta Hawks", "Boston Celtics", "Brooklyn Nets", "Charlotte Hornets",
+        "Chicago Bulls", "Cleveland Cavaliers", "Dallas Mavericks", "Denver Nuggets",
+        "Detroit Pistons", "Golden State Warriors", "Houston Rockets", "Indiana Pacers",
+        "LA Clippers", "LA Lakers", "Los Angeles Clippers", "Los Angeles Lakers",
+        "Memphis Grizzlies", "Miami Heat", "Milwaukee Bucks", "Minnesota Timberwolves",
+        "New Orleans Pelicans", "New York Knicks", "Oklahoma City Thunder", "Orlando Magic",
+        "Philadelphia 76ers", "Phoenix Suns", "Portland Trail Blazers", "Sacramento Kings",
+        "San Antonio Spurs", "Toronto Raptors", "Utah Jazz", "Washington Wizards",
+    }
+    df = df[df['team_name'].isin(NBA_TEAMS)].copy()
+
     # ESPN returns full NBA team names — map to short names for display
     team_cleaner = {
         "Atlanta Hawks":           "Atlanta Hawks",
@@ -157,6 +170,17 @@ def load_db_data():
 
     df['game_date'] = pd.to_datetime(df['game_date'])
     df = df.sort_values(by=['player_name', 'game_date']).reset_index(drop=True)
+
+    # Tag each row with the player's CURRENT team (most recent game team)
+    # This prevents traded players from appearing under their old team in dropdowns
+    current_team = (
+        df.sort_values('game_date')
+          .groupby('player_name')['team_name']
+          .last()
+          .rename('current_team')
+    )
+    df = df.merge(current_team, on='player_name', how='left')
+
     return df
 
 
@@ -437,9 +461,10 @@ def _predict(model, features_obj, feat_list):
 # ─────────────────────────────────────────────────────────────
 with master_tab1:
     st.sidebar.header("NBA Player Target")
-    all_teams = sorted(df['team_name'].unique())
+    # Use current_team so traded players appear under their current team only
+    all_teams = sorted(df['current_team'].dropna().unique())
     selected_team   = st.sidebar.selectbox("Select Team",     all_teams, key="n_team")
-    team_players    = sorted(df[df['team_name'] == selected_team]['player_name'].unique())
+    team_players    = sorted(df[df['current_team'] == selected_team]['player_name'].unique())
     selected_player = st.sidebar.selectbox("Select Player", ["Full Team"] + team_players, key="n_player")
     all_opponents   = sorted(df['opponent'].unique())
     selected_opp    = st.sidebar.selectbox("Select Opponent", all_opponents, key="n_opp")
@@ -480,6 +505,13 @@ with master_tab1:
         else:
             st.warning("Models not yet trained. Run: `python3 predict_team.py --gender N`")
     else:
+        # Injury check
+        _inj = fetch_nba_injuries().get(selected_player, "")
+        if _inj.lower() in ('out', 'doubtful'):
+            st.error(f"🏥 **{selected_player} is {_inj}** — do not bet this player tonight.")
+        elif _inj:
+            st.warning(f"⚠️ **{selected_player} is {_inj}** — check latest news before betting.")
+
         p_data = df[df['player_name'] == selected_player]
         if len(p_data) < 5:
             st.error(f"Not enough data for {selected_player} (need 5+ games).")
@@ -1188,6 +1220,38 @@ with master_tab4:
 # ─────────────────────────────────────────────────────────────
 # TAB 5: TONIGHT'S SLATE
 # ─────────────────────────────────────────────────────────────
+_NBA_TEAM_CLEANER = {
+    "Los Angeles Lakers":   "LA Lakers",
+    "Los Angeles Clippers": "LA Clippers",
+    # All others match DB names directly
+}
+
+def _clean_nba_team(name: str) -> str:
+    return _NBA_TEAM_CLEANER.get(name, name)
+
+@st.cache_data(ttl=1800)
+def fetch_nba_injuries() -> dict:
+    """
+    Returns a dict of {player_name: status} for all NBA players with injury reports.
+    Status values: 'Out', 'Doubtful', 'Questionable', 'Day-To-Day', 'Probable'
+    """
+    import requests
+    try:
+        data = requests.get(
+            'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries',
+            timeout=10
+        ).json()
+        injured = {}
+        for team_data in data.get('injuries', []):
+            for p in team_data.get('injuries', []):
+                name   = p.get('athlete', {}).get('displayName', '')
+                status = p.get('status', 'Unknown')
+                if name:
+                    injured[name] = status
+        return injured
+    except Exception:
+        return {}
+
 @st.cache_data(ttl=1800)
 def fetch_tonights_slate():
     """Fetch tonight's NBA games from the ESPN scoreboard API."""
@@ -1202,12 +1266,12 @@ def fetch_tonights_slate():
             comps = ev.get('competitions', [{}])[0]
             teams = comps.get('competitors', [])
             if len(teams) == 2:
-                home = next(
+                home = _clean_nba_team(next(
                     (t['team']['displayName'] for t in teams if t.get('homeAway') == 'home'), ''
-                )
-                away = next(
+                ))
+                away = _clean_nba_team(next(
                     (t['team']['displayName'] for t in teams if t.get('homeAway') == 'away'), ''
-                )
+                ))
                 status = ev.get('status', {}).get('type', {}).get('name', '')
                 games.append({
                     'home': home, 'away': away,
@@ -1225,14 +1289,16 @@ with master_tab5:
         "B2B flag and pace alerts are auto-detected."
     )
 
-    slate = fetch_tonights_slate()
+    slate        = fetch_tonights_slate()
+    nba_injuries = fetch_nba_injuries()
 
     if not slate:
         st.info("No NBA games scheduled today or slate not yet posted.")
     else:
         # Build set of all teams playing tonight
         tonight_teams = set()
-        game_opponents: dict[str, str] = {}  # team -> opponent
+        game_opponents: dict[str, str] = {}   # team -> opponent
+        game_is_home:   dict[str, int] = {}   # team -> 1 if home, 0 if away
         for g in slate:
             home_clean = g['home']
             away_clean = g['away']
@@ -1240,6 +1306,8 @@ with master_tab5:
             tonight_teams.add(away_clean)
             game_opponents[home_clean] = away_clean
             game_opponents[away_clean] = home_clean
+            game_is_home[home_clean]   = 1
+            game_is_home[away_clean]   = 0
 
         game_summaries = ", ".join(g['away'] + " @ " + g['home'] for g in slate)
         st.markdown(f"**{len(slate)} game(s) tonight** — {game_summaries}")
@@ -1252,17 +1320,24 @@ with master_tab5:
 
         slate_rows = []
         for team in active_teams:
-            team_rows = df[df['team_name'] == team]
+            # Use current_team so traded players appear under correct team
+            team_rows = df[df['current_team'] == team]
             if team_rows.empty:
                 continue
             players_on_team = team_rows['player_name'].unique()
             opponent = game_opponents.get(team, "")
+            is_home_tonight = game_is_home.get(team, 1)
             for player in players_on_team:
+                inj_status = nba_injuries.get(player, "")
+                # Skip players who are definitively out
+                if inj_status.lower() in ('out', 'doubtful'):
+                    continue
                 p_data = df[df['player_name'] == player]
                 if len(p_data) < 5:
                     continue
                 try:
                     feats = get_live_features(p_data, opponent, df)
+                    feats['is_home'] = is_home_tonight  # override with actual tonight's home/away
                     proj_pts = _predict(model_mid,     feats, player_features)
                     proj_reb = _predict(model_reb_mid, feats, reb_features)
                     proj_ast = _predict(model_ast_mid, feats, ast_features)
@@ -1282,6 +1357,7 @@ with master_tab5:
                         'Player':    player,
                         'Team':      team,
                         'Opponent':  opponent,
+                        'Status':    inj_status if inj_status else "Active",
                         'Proj Pts':  round(proj_pts, 1) if proj_pts is not None else None,
                         'Proj Reb':  round(proj_reb, 1) if proj_reb is not None else None,
                         'Proj Ast':  round(proj_ast, 1) if proj_ast is not None else None,
