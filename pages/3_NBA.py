@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 import sqlite3
 import joblib
-from datetime import datetime, date
+from datetime import datetime, date, timezone, timedelta
 import numpy as np
 import os
 import uuid
@@ -425,7 +425,8 @@ df = load_db_data()
 # ── Data freshness banner ─────────────────────────────────────────────────────
 if not df.empty:
     last_date  = df['game_date'].max()
-    days_stale = (datetime.now() - last_date).days
+    today_et   = datetime.now(timezone.utc) - timedelta(hours=4)  # UTC→ET (EDT)
+    days_stale = (today_et.date() - last_date.date()).days
     if days_stale == 0:
         st.success(f"Data current — last game: **{last_date.strftime('%b %d, %Y')}** (today)")
     elif days_stale == 1:
