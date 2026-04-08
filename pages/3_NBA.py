@@ -317,6 +317,7 @@ def get_opponent_defense_vs_position(opponent_name, position, df):
 
 def get_live_features(p_data, opponent_name, df_full, manual_mins=None):
     p_data = p_data.sort_values('game_date').copy()
+    p_data['game_date'] = pd.to_datetime(p_data['game_date'])
     p_data['ewma_pts']  = p_data['points'].ewm(span=5, adjust=False).mean()
     p_data['ewma_mins'] = p_data['minutes'].ewm(span=5, adjust=False).mean()
     p_data['ewma_fga']  = p_data['fga'].ewm(span=5, adjust=False).mean()
