@@ -42,6 +42,29 @@ def _db_conn():
     conn.commit()
     return conn
 
+@st.cache_data(ttl=1800)
+def fetch_nba_injuries() -> dict:
+    """
+    Returns a dict of {player_name: status} for all NBA players with injury reports.
+    Status values: 'Out', 'Doubtful', 'Questionable', 'Day-To-Day', 'Probable'
+    """
+    import requests
+    try:
+        data = requests.get(
+            'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries',
+            timeout=10
+        ).json()
+        injured = {}
+        for team_data in data.get('injuries', []):
+            for p in team_data.get('injuries', []):
+                name   = p.get('athlete', {}).get('displayName', '')
+                status = p.get('status', 'Unknown')
+                if name:
+                    injured[name] = status
+        return injured
+    except Exception:
+        return {}
+
 def load_bet_log() -> pd.DataFrame:
     """Load all NBA bets from the persistent database."""
     with _db_conn() as conn:
@@ -719,27 +742,27 @@ with master_tab1:
                         elif edge_dfs < -1.5: st.success(f"📉 PLAY LESS: -{abs(edge_dfs):.1f} pts. (Floor: {fl:.1f})")
                         else:                 st.warning("⚠️ STAY AWAY: Line is perfectly set.")
 
-            # ── Alt Line Scanner ──────────────────────────────────────────────
-            with st.expander("🔍 Alt Line Scanner — find your break-even line"):
-                scan_min = st.number_input("Scan from", value=max(0.5, default_line - 8.0), step=0.5, key=f"scan_min_{key}")
-                scan_max = st.number_input("Scan to",   value=default_line + 8.0,            step=0.5, key=f"scan_max_{key}")
-                lines_to_scan = np.arange(scan_min, scan_max + 0.5, 0.5)
-                scan_rows = []
-                for alt_line in lines_to_scan:
-                    alt_edge = med - alt_line
-                    alt_spread = max(ce - fl, 0.1) if (ce is not None and fl is not None) else 5.0
-                    if alt_edge > 0:
-                        denom = max((ce - alt_line) if ce is not None else alt_spread, 0.1)
-                        alt_conf = int(min(95, max(5, 50 + 45 * alt_edge / denom)))
-                        alt_signal = "OVER" if alt_edge > 1.5 else "LEAN OVER"
-                    elif alt_edge < 0:
-                        denom = max((alt_line - fl) if fl is not None else alt_spread, 0.1)
-                        alt_conf = int(min(95, max(5, 50 + 45 * abs(alt_edge) / denom)))
-                        alt_signal = "UNDER" if alt_edge < -1.5 else "LEAN UNDER"
-                    else:
-                        alt_conf, alt_signal = 50, "PASS"
-                    scan_rows.append({'Line': alt_line, 'Edge': f"{alt_edge:+.1f}", 'Signal': alt_signal, 'Conf %': alt_conf})
-                st.dataframe(pd.DataFrame(scan_rows), use_container_width=True, hide_index=True)
+                # ── Alt Line Scanner ──────────────────────────────────────────────
+                with st.expander("🔍 Alt Line Scanner — find your break-even line"):
+                    scan_min = st.number_input("Scan from", value=max(0.5, default_line - 8.0), step=0.5, key=f"scan_min_{key}")
+                    scan_max = st.number_input("Scan to",   value=default_line + 8.0,            step=0.5, key=f"scan_max_{key}")
+                    lines_to_scan = np.arange(scan_min, scan_max + 0.5, 0.5)
+                    scan_rows = []
+                    for alt_line in lines_to_scan:
+                        alt_edge = med - alt_line
+                        alt_spread = max(ce - fl, 0.1) if (ce is not None and fl is not None) else 5.0
+                        if alt_edge > 0:
+                            denom = max((ce - alt_line) if ce is not None else alt_spread, 0.1)
+                            alt_conf = int(min(95, max(5, 50 + 45 * alt_edge / denom)))
+                            alt_signal = "OVER" if alt_edge > 1.5 else "LEAN OVER"
+                        elif alt_edge < 0:
+                            denom = max((alt_line - fl) if fl is not None else alt_spread, 0.1)
+                            alt_conf = int(min(95, max(5, 50 + 45 * abs(alt_edge) / denom)))
+                            alt_signal = "UNDER" if alt_edge < -1.5 else "LEAN UNDER"
+                        else:
+                            alt_conf, alt_signal = 50, "PASS"
+                        scan_rows.append({'Line': alt_line, 'Edge': f"{alt_edge:+.1f}", 'Signal': alt_signal, 'Conf %': alt_conf})
+                    st.dataframe(pd.DataFrame(scan_rows), use_container_width=True, hide_index=True)
 
             prop_tab_pts, prop_tab_reb, prop_tab_ast, prop_tab_stl, prop_tab_blk, prop_tab_3pm = st.tabs(
                 ["Points", "Rebounds", "Assists", "Steals", "Blocks", "3PM"]
@@ -1229,29 +1252,6 @@ _NBA_TEAM_CLEANER = {
 
 def _clean_nba_team(name: str) -> str:
     return _NBA_TEAM_CLEANER.get(name, name)
-
-@st.cache_data(ttl=1800)
-def fetch_nba_injuries() -> dict:
-    """
-    Returns a dict of {player_name: status} for all NBA players with injury reports.
-    Status values: 'Out', 'Doubtful', 'Questionable', 'Day-To-Day', 'Probable'
-    """
-    import requests
-    try:
-        data = requests.get(
-            'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries',
-            timeout=10
-        ).json()
-        injured = {}
-        for team_data in data.get('injuries', []):
-            for p in team_data.get('injuries', []):
-                name   = p.get('athlete', {}).get('displayName', '')
-                status = p.get('status', 'Unknown')
-                if name:
-                    injured[name] = status
-        return injured
-    except Exception:
-        return {}
 
 @st.cache_data(ttl=1800)
 def fetch_tonights_slate():
