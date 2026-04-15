@@ -54,7 +54,31 @@ def setup_database():
             )
         ''')
 
-        # Persistent bet tracking — survives server restarts
+        # Model prediction tracking — saved before game, graded after
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS model_predictions (
+                pred_id      TEXT PRIMARY KEY,
+                saved_at     TEXT NOT NULL,
+                sport        TEXT NOT NULL,
+                player       TEXT NOT NULL,
+                team         TEXT,
+                opponent     TEXT,
+                game_date    TEXT,
+                stat         TEXT NOT NULL,
+                line         REAL,
+                pred_floor   REAL,
+                pred_median  REAL,
+                pred_ceiling REAL,
+                edge         REAL,
+                signal       TEXT,
+                actual_val   REAL,
+                result       TEXT DEFAULT 'Pending',
+                graded_at    TEXT
+            )
+        ''')
+
+        # Persistent bet tracking — pred_id links to model_predictions when bet
+        # originates from a tracked prediction
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS bet_log (
                 bet_id       TEXT PRIMARY KEY,
@@ -69,7 +93,8 @@ def setup_database():
                 result       TEXT DEFAULT 'Pending',
                 pnl          REAL DEFAULT 0.0,
                 closing_line REAL,
-                clv          REAL
+                clv          REAL,
+                pred_id      TEXT REFERENCES model_predictions(pred_id)
             )
         ''')
 
@@ -83,39 +108,45 @@ def setup_database():
 
 def _migrate_player_logs(db_name: str):
     """
-    Safely adds new columns to player_logs if they don't already exist.
+    Safely adds new columns to existing tables if they don't already exist.
     SQLite doesn't support ADD COLUMN IF NOT EXISTS so we check manually.
     All existing data and original columns are completely untouched.
     """
-    new_columns = {
-        'player_id': 'TEXT',
-        'position':  'TEXT',
-        'is_home':   'INTEGER',
-        'gender':    'TEXT',
-        'fgm':       'INTEGER',
-        'ftm':       'INTEGER',
-        'steals':    'INTEGER',
-        'blocks':    'INTEGER',
-        'threepm':   'INTEGER',
-        'threepa':   'INTEGER',
+    migrations = {
+        'player_logs': {
+            'player_id': 'TEXT',
+            'position':  'TEXT',
+            'is_home':   'INTEGER',
+            'gender':    'TEXT',
+            'fgm':       'INTEGER',
+            'ftm':       'INTEGER',
+            'steals':    'INTEGER',
+            'blocks':    'INTEGER',
+            'threepm':   'INTEGER',
+            'threepa':   'INTEGER',
+        },
+        'bet_log': {
+            'pred_id': 'TEXT',
+        },
     }
 
     with sqlite3.connect(db_name) as conn:
         cursor = conn.cursor()
-        cursor.execute("PRAGMA table_info(player_logs)")
-        existing = {row[1] for row in cursor.fetchall()}
+        for table, new_columns in migrations.items():
+            cursor.execute(f"PRAGMA table_info({table})")
+            existing = {row[1] for row in cursor.fetchall()}
 
-        added = []
-        for col, col_type in new_columns.items():
-            if col not in existing:
-                cursor.execute(f"ALTER TABLE player_logs ADD COLUMN {col} {col_type}")
-                added.append(col)
+            added = []
+            for col, col_type in new_columns.items():
+                if col not in existing:
+                    cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}")
+                    added.append(col)
 
-        if added:
-            conn.commit()
-            logging.info(f"🔧 Migration: added columns to player_logs: {added}")
-        else:
-            logging.info("✅ player_logs schema is up to date — no migration needed")
+            if added:
+                conn.commit()
+                logging.info(f"🔧 Migration: added columns to {table}: {added}")
+            else:
+                logging.info(f"✅ {table} schema is up to date — no migration needed")
 
 
 def save_dataframe_to_db(df: pd.DataFrame, table_name: str):

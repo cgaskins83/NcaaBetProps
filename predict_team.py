@@ -84,6 +84,33 @@ def engineer_features(df):
         if n_neutral > 0:
             print(f"🏆 Tournament override: zeroed is_home for {n_neutral:,} neutral-site game rows")
 
+    # ── Pre-compute team pace and pace-adjusted defensive efficiency ────────────
+    # One row per team per game (sum player stats to get team totals)
+    _tg = df.groupby(['team_name', 'game_id', 'game_date']).agg(
+        fga=('fga', 'sum'), fta=('fta', 'sum'), tov=('tov', 'sum'), pts=('points', 'sum')
+    ).reset_index()
+    _tg['possessions'] = _tg['fga'] + 0.44 * _tg['fta'] + _tg['tov']
+    _tg = _tg.sort_values(['team_name', 'game_date'])
+    # Shift by 1 so no current-game leakage
+    _tg['pace_ewma'] = _tg.groupby('team_name')['possessions'].transform(
+        lambda x: x.ewm(span=5, adjust=False).mean().shift(1)
+    )
+    # Defensive efficiency = opponent's points scored / this team's possessions * 100
+    _opp_pts = _tg[['game_id', 'team_name', 'pts']].rename(
+        columns={'team_name': 'opp_team', 'pts': 'opp_scored'}
+    )
+    _tg2 = _tg.merge(_opp_pts, on='game_id', how='left')
+    _tg2 = _tg2[_tg2['team_name'] != _tg2['opp_team']].copy()
+    _tg2['def_eff'] = (_tg2['opp_scored'] / _tg2['possessions'].clip(lower=1)) * 100
+    _tg2['adj_def_ewma'] = _tg2.groupby('team_name')['def_eff'].transform(
+        lambda x: x.ewm(span=5, adjust=False).mean().shift(1)
+    )
+    _LEAGUE_AVG_PACE = float(_tg['possessions'].mean())  if not _tg.empty  else 100.0
+    _LEAGUE_AVG_DEF  = float(_tg2['def_eff'].mean())     if not _tg2.empty else 110.0
+    _pace_lookup     = dict(zip(zip(_tg['team_name'],  _tg['game_date']),  _tg['pace_ewma']))
+    _adj_def_lookup  = dict(zip(zip(_tg2['team_name'], _tg2['game_date']), _tg2['adj_def_ewma']))
+    print(f"📐 Team pace/defense pre-computed — {len(_pace_lookup)} team-game entries")
+
     features_list = []
 
     for player, p_data in df.groupby('player_name'):
@@ -158,6 +185,15 @@ def engineer_features(df):
                 int((current_game['game_date'] - history.iloc[-1]['game_date']).days),
                 10
             )
+            is_b2b = 1 if days_rest <= 1 else 0
+
+            # Pace-adjusted opponent defense + opponent pace from pre-computed lookups
+            opp_name     = current_game['opponent']
+            game_date_key = current_game['game_date']
+            opp_pace        = _pace_lookup.get((opp_name, game_date_key), _LEAGUE_AVG_PACE)
+            opp_adj_def_rtg = _adj_def_lookup.get((opp_name, game_date_key), _LEAGUE_AVG_DEF)
+            if pd.isna(opp_pace):        opp_pace        = _LEAGUE_AVG_PACE
+            if pd.isna(opp_adj_def_rtg): opp_adj_def_rtg = _LEAGUE_AVG_DEF
 
             opp_def_rating = get_opponent_defense_vs_position(
                 opponent_name=current_game['opponent'],
@@ -188,6 +224,13 @@ def engineer_features(df):
             season_avg_blk = float(season_hist['blocks'].mean())   if has_blk else 0.0
             season_avg_3pm = float(season_hist['threepm'].mean())  if has_3pm else 0.0
 
+            # Player-specific home/away splits (computed after season_avg_pts is available)
+            home_hist = history[history['is_home'] == 1]
+            away_hist = history[history['is_home'] == 0]
+            player_home_avg_pts = float(home_hist['points'].mean()) if len(home_hist) >= 3 else season_avg_pts
+            player_away_avg_pts = float(away_hist['points'].mean()) if len(away_hist) >= 3 else season_avg_pts
+            home_away_split     = player_home_avg_pts - player_away_avg_pts
+
             row = {
                 # Targets — all stats trained from the same feature row
                 'points_target':       float(current_game['points']),
@@ -207,6 +250,7 @@ def engineer_features(df):
                 'ewma_3pm':            float(last_game['ewma_3pm']) if has_3pm else 0.0,
                 # Context
                 'is_home':             int(current_game['is_home']),
+                'is_b2b':              is_b2b,
                 'pts_std_last_5':      pts_std_last_5,
                 'reb_std_last_5':      reb_std_last_5,
                 'ast_std_last_5':      ast_std_last_5,
@@ -215,6 +259,12 @@ def engineer_features(df):
                 'threepm_std_last_5':  threepm_std_last_5,
                 'days_rest':           days_rest,
                 'opp_def_vs_position': opp_def_rating,
+                'opp_adj_def_rtg':     opp_adj_def_rtg,
+                'opp_pace':            opp_pace,
+                # Home/away splits
+                'player_home_avg_pts': player_home_avg_pts,
+                'player_away_avg_pts': player_away_avg_pts,
+                'home_away_split':     home_away_split,
                 # Extended features
                 'fta_last_3':          fta_last_3,
                 'tov_last_3':          tov_last_3,
@@ -242,32 +292,39 @@ def engineer_features(df):
 STAT_FEATURE_MAP = {
     'points': [
         'ewma_pts', 'ewma_mins', 'ewma_fga',
-        'is_home', 'pts_std_last_5', 'days_rest', 'opp_def_vs_position',
-        'fta_last_3', 'tov_last_3', 'volume_proxy', 'form_trend', 'season_avg_pts',
+        'is_home', 'is_b2b', 'pts_std_last_5', 'days_rest',
+        'opp_def_vs_position', 'opp_adj_def_rtg', 'opp_pace',
+        'fta_last_3', 'tov_last_3', 'volume_proxy', 'form_trend',
+        'season_avg_pts', 'home_away_split',
     ],
     'rebounds': [
         'ewma_reb', 'ewma_mins',
-        'is_home', 'reb_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'is_home', 'is_b2b', 'reb_std_last_5', 'days_rest',
+        'opp_adj_def_rtg', 'opp_pace',
         'season_avg_reb',
     ],
     'assists': [
         'ewma_ast', 'ewma_mins',
-        'is_home', 'ast_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'is_home', 'is_b2b', 'ast_std_last_5', 'days_rest',
+        'opp_adj_def_rtg', 'opp_pace',
         'season_avg_ast',
     ],
     'steals': [
         'ewma_stl', 'ewma_mins',
-        'is_home', 'stl_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'is_home', 'is_b2b', 'stl_std_last_5', 'days_rest',
+        'opp_adj_def_rtg', 'opp_pace',
         'season_avg_stl',
     ],
     'blocks': [
         'ewma_blk', 'ewma_mins',
-        'is_home', 'blk_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'is_home', 'is_b2b', 'blk_std_last_5', 'days_rest',
+        'opp_adj_def_rtg', 'opp_pace',
         'season_avg_blk',
     ],
     'threepm': [
         'ewma_3pm', 'ewma_mins', 'ewma_fga',
-        'is_home', 'threepm_std_last_5', 'days_rest', 'opp_def_vs_position',
+        'is_home', 'is_b2b', 'threepm_std_last_5', 'days_rest',
+        'opp_adj_def_rtg', 'opp_pace',
         'season_avg_3pm',
     ],
 }

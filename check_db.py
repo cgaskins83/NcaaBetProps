@@ -1,9 +1,10 @@
 import sqlite3
 import pandas as pd
+from config import DB_NAME
 
 def inspect_database():
     print("🔍 Inspecting the FMR PLYR Database...")
-    conn = sqlite3.connect("ncaa_wbk_props.db")
+    conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
     
     # 1. Check if the column even exists in the table schema

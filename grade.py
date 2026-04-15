@@ -118,12 +118,14 @@ def grade_pending_predictions():
             if not stat_col:
                 continue
 
+            # Normalize both sides to ISO before comparing — DB stores slashes, predictions
+            # may store either format. replace('/','-') is safe on both.
             row = conn.execute(f"""
                 SELECT {stat_col} as actual_val
                 FROM player_logs
                 WHERE player_name = ?
                   AND opponent     = ?
-                  AND game_date   >= ?
+                  AND replace(game_date, '/', '-') >= replace(?, '/', '-')
                 ORDER BY game_date ASC
                 LIMIT 1
             """, (pred['player'], pred['opponent'], pred['game_date'])).fetchone()
@@ -153,6 +155,29 @@ def grade_pending_predictions():
             graded += 1
 
     return graded
+
+
+def get_calibration_bias(stat: str, sport: str = 'NBA') -> float:
+    """
+    Returns mean(pred_median - actual) from graded predictions for this stat+sport.
+    Positive = model over-projects, negative = under-projects.
+    Returns 0.0 if fewer than 10 graded samples exist (not enough signal).
+    """
+    import pandas as pd
+    try:
+        with get_db_conn() as conn:
+            df = pd.read_sql_query("""
+                SELECT pred_median, actual_val
+                FROM model_predictions
+                WHERE sport = ? AND stat = ?
+                  AND result NOT IN ('Pending', 'Graded')
+                  AND actual_val IS NOT NULL AND pred_median IS NOT NULL
+            """, conn, params=(sport, stat))
+        if len(df) < 10:
+            return 0.0
+        return round(float((df['pred_median'] - df['actual_val']).mean()), 3)
+    except Exception:
+        return 0.0
 
 
 def load_predictions():

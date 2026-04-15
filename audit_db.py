@@ -1,9 +1,10 @@
 import sqlite3
 import difflib
 from itertools import combinations
+from config import DB_NAME
 
 def find_duplicates():
-    conn = sqlite3.connect("ncaa_wbk_props.db")
+    conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
 
     # ==========================================

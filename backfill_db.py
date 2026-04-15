@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from scraper import NCAAScraper
 
 
-DB_NAME = "ncaa_wbk_props.db"
+from config import DB_NAME
 
 
 def run_historical_backfill(lookback_days: int = 120, gender: str = 'W'):

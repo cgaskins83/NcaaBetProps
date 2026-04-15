@@ -114,7 +114,7 @@ if total_graded >= 5:
             return ''
 
     st.dataframe(
-        cal.style.applymap(_color_hitrate, subset=['Hit Rate']),
+        cal.style.map(_color_hitrate, subset=['Hit Rate']),
         use_container_width=True, hide_index=True
     )
     st.divider()
@@ -166,7 +166,7 @@ def _color_result(val):
     return 'color: #9ca3af'
 
 st.dataframe(
-    display.style.applymap(_color_result, subset=['Result']),
+    display.style.map(_color_result, subset=['Result']),
     use_container_width=True, hide_index=True
 )
 

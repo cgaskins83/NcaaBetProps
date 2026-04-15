@@ -8,7 +8,7 @@ import os
 import uuid
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from grade import save_prediction
+from grade import save_prediction, get_calibration_bias
 
 st.set_page_config(page_title="FMR PLYR | NBA Edge Engine", page_icon="🏀", layout="wide")
 
@@ -387,15 +387,33 @@ def get_live_features(p_data, opponent_name, df_full, manual_mins=None):
 
     ewma_mins = manual_mins if manual_mins is not None else float(last_game['ewma_mins'])
 
-    # Opponent pace: avg possessions/game the opponent has played in (last 5 games as defense)
-    opp_games_pace = df_full[df_full['team_name'] == opponent_name] if opponent_name else pd.DataFrame()
-    if not opp_games_pace.empty:
-        opp_pace_games = opp_games_pace.groupby('game_id').agg(
-            fga=('fga', 'sum'), fta=('fta', 'sum'), tov=('tov', 'sum')
+    # Opponent pace + pace-adjusted defensive efficiency (last 5 games)
+    opp_games_all = df_full[df_full['team_name'] == opponent_name].copy() if opponent_name else pd.DataFrame()
+    if not opp_games_all.empty:
+        opp_team_games = opp_games_all.groupby('game_id').agg(
+            fga=('fga', 'sum'), fta=('fta', 'sum'), tov=('tov', 'sum'), pts=('points', 'sum')
+        ).sort_index().tail(5)
+        opp_pace = float((opp_team_games['fga'] + 0.44 * opp_team_games['fta'] + opp_team_games['tov']).mean())
+        # Pts allowed BY opponent = pts scored against opponent = look at games where opp was the opponent
+        opp_as_def = df_full[df_full['opponent'] == opponent_name].groupby('game_id').agg(
+            pts_scored=('points', 'sum'), fga=('fga', 'sum'), fta=('fta', 'sum'), tov=('tov', 'sum')
         ).tail(5)
-        opp_pace = float((opp_pace_games['fga'] + 0.44 * opp_pace_games['fta'] + opp_pace_games['tov']).mean())
+        if not opp_as_def.empty:
+            possessions = (opp_as_def['fga'] + 0.44 * opp_as_def['fta'] + opp_as_def['tov']).clip(lower=1)
+            opp_adj_def_rtg = float((opp_as_def['pts_scored'] / possessions * 100).mean())
+        else:
+            opp_adj_def_rtg = 110.0
     else:
-        opp_pace = 100.0  # NBA league avg possessions fallback
+        opp_pace        = 100.0
+        opp_adj_def_rtg = 110.0
+
+    # Player-specific home/away splits
+    home_games = p_data[p_data['is_home'] == 1] if 'is_home' in p_data.columns else pd.DataFrame()
+    away_games = p_data[p_data['is_home'] == 0] if 'is_home' in p_data.columns else pd.DataFrame()
+    season_pts = float(p_data['points'].mean())
+    player_home_avg_pts = float(home_games['points'].mean()) if len(home_games) >= 3 else season_pts
+    player_away_avg_pts = float(away_games['points'].mean()) if len(away_games) >= 3 else season_pts
+    home_away_split     = player_home_avg_pts - player_away_avg_pts
 
     return {
         'ewma_pts':            float(last_game['ewma_pts']),
@@ -416,7 +434,11 @@ def get_live_features(p_data, opponent_name, df_full, manual_mins=None):
         'threepm_std_last_5':  threepm_std_last_5,
         'days_rest':           days_rest,
         'opp_def_vs_position': opp_def_rating,
+        'opp_adj_def_rtg':     opp_adj_def_rtg,
         'opp_pace':            opp_pace,
+        'player_home_avg_pts': player_home_avg_pts,
+        'player_away_avg_pts': player_away_avg_pts,
+        'home_away_split':     home_away_split,
         'fta_last_3':          fta_last_3,
         'tov_last_3':          tov_last_3,
         'volume_proxy':        volume_proxy,
@@ -564,6 +586,23 @@ with master_tab1:
             ast_median   = _predict(model_ast_mid, ff, ast_features)
             ast_ceiling  = _predict(model_ast_high,ff, ast_features)
 
+            # Calibration correction — subtract historical over/under-projection bias
+            _bias_pts = get_calibration_bias('points',   'NBA')
+            _bias_reb = get_calibration_bias('rebounds', 'NBA')
+            _bias_ast = get_calibration_bias('assists',  'NBA')
+            if pred_median  is not None and _bias_pts != 0.0: pred_median  = pred_median  - _bias_pts
+            if reb_median   is not None and _bias_reb != 0.0: reb_median   = reb_median   - _bias_reb
+            if ast_median   is not None and _bias_ast != 0.0: ast_median   = ast_median   - _bias_ast
+            _calibration_active = any(b != 0.0 for b in [_bias_pts, _bias_reb, _bias_ast])
+
+            # Calibration badge
+            if _calibration_active:
+                st.caption(
+                    f"Calibration active — pts bias: {_bias_pts:+.2f} | "
+                    f"reb bias: {_bias_reb:+.2f} | ast bias: {_bias_ast:+.2f} "
+                    f"(from graded predictions)"
+                )
+
             # Context alerts (B2B, opponent pace)
             if base_features.get('is_b2b'):
                 st.warning(f"⚠️ **BACK-TO-BACK** — {selected_player} played yesterday. Mins and output typically dip 8-12% on B2Bs.")
@@ -605,6 +644,29 @@ with master_tab1:
             pm3_floor   = _predict(model_3pm_low,  ff, threepm_features)
             pm3_median  = _predict(model_3pm_mid,  ff, threepm_features)
             pm3_ceiling = _predict(model_3pm_high, ff, threepm_features)
+
+            # GBR quantile models clip sparse stats (STL/BLK/3PM) to 0 at low quantiles.
+            # Apply a minutes-weighted season-average floor so medians are never 0
+            # for players with significant minutes. Floor = 40% of season average.
+            _proj_mins = ff.get('ewma_mins', 0.0)
+            if _proj_mins >= 15:
+                _stl_floor_min = ff.get('season_avg_stl', 0.0) * 0.40
+                _blk_floor_min = ff.get('season_avg_blk', 0.0) * 0.40
+                _3pm_floor_min = ff.get('season_avg_3pm', 0.0) * 0.40
+                if stl_median  is not None: stl_median  = max(stl_median,  _stl_floor_min)
+                if stl_floor   is not None: stl_floor   = max(stl_floor,   _stl_floor_min * 0.5)
+                if blk_median  is not None: blk_median  = max(blk_median,  _blk_floor_min)
+                if blk_floor   is not None: blk_floor   = max(blk_floor,   _blk_floor_min * 0.5)
+                if pm3_median  is not None: pm3_median  = max(pm3_median,  _3pm_floor_min)
+                if pm3_floor   is not None: pm3_floor   = max(pm3_floor,   _3pm_floor_min * 0.5)
+
+            # Apply calibration to STL/BLK/3PM medians as well
+            _bias_stl = get_calibration_bias('steals',  'NBA')
+            _bias_blk = get_calibration_bias('blocks',  'NBA')
+            _bias_3pm = get_calibration_bias('threepm', 'NBA')
+            if stl_median is not None and _bias_stl != 0.0: stl_median = max(0.0, stl_median - _bias_stl)
+            if blk_median is not None and _bias_blk != 0.0: blk_median = max(0.0, blk_median - _bias_blk)
+            if pm3_median is not None and _bias_3pm != 0.0: pm3_median = max(0.0, pm3_median - _bias_3pm)
 
             if model_stl_mid is not None:
                 st.markdown("#### Steals")
@@ -1181,9 +1243,9 @@ with master_tab4:
 
         styled = display_df.style
         if 'P&L' in display_df.columns:
-            styled = styled.applymap(_pnl_color, subset=['P&L'])
+            styled = styled.map(_pnl_color, subset=['P&L'])
         if 'CLV' in display_df.columns:
-            styled = styled.applymap(_pnl_color, subset=['CLV'])
+            styled = styled.map(_pnl_color, subset=['CLV'])
 
         st.dataframe(styled, use_container_width=True, hide_index=True)
 

@@ -1,8 +1,9 @@
 import sqlite3
+from config import DB_NAME
 
 def upgrade_database():
     print("🛠️ Initiating FMR PLYR Schema Migration...")
-    conn = sqlite3.connect("ncaa_wbk_props.db")
+    conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
     
     try:
