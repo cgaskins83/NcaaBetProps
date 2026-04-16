@@ -4,7 +4,7 @@ import numpy as np
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from grade import load_predictions as _load_predictions, grade_pending_predictions
+from grade import load_predictions as _load_predictions, grade_pending_predictions, is_playoff_game
 
 @st.cache_data(ttl=300)   # re-reads DB at most every 5 minutes
 def load_predictions():
@@ -34,6 +34,35 @@ if df.empty:
         "No predictions tracked yet.\n\n"
         "Go to any player card on the NBA, NCAA, or WNBA pages and click "
         "**📌 Track This Prediction** before the game tips off."
+    )
+    st.stop()
+
+# ── Playoff context guard ──────────────────────────────────────────────────
+# Regular-season and playoff predictions use different opponent profiles,
+# team rotations, and pace. Mixing them in a single accuracy metric produces
+# meaningless calibration numbers. Force the user to view one context at a time.
+if 'is_playoff' not in df.columns:
+    df['is_playoff'] = 0   # backfill for rows written before this column existed
+
+today_is_playoff = bool(is_playoff_game())
+default_ctx = "Playoffs" if today_is_playoff else "Regular Season"
+
+ctx_label = st.radio(
+    "Game context  *(never mix — accuracy means different things in each)*",
+    ["Regular Season", "Playoffs"],
+    index=["Regular Season", "Playoffs"].index(default_ctx),
+    horizontal=True,
+    key="acc_ctx",
+)
+ctx_flag = 1 if ctx_label == "Playoffs" else 0
+df = df[df['is_playoff'] == ctx_flag].copy()
+
+if df.empty:
+    ctx_name = ctx_label.lower()
+    st.info(
+        f"No {ctx_name} predictions tracked yet.\n\n"
+        "Track a prediction from any player card before tip-off and it will "
+        "appear here after the game is graded."
     )
     st.stop()
 

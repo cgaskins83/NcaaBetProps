@@ -73,7 +73,8 @@ def setup_database():
                 signal       TEXT,
                 actual_val   REAL,
                 result       TEXT DEFAULT 'Pending',
-                graded_at    TEXT
+                graded_at    TEXT,
+                is_playoff   INTEGER DEFAULT 0
             )
         ''')
 
@@ -127,6 +128,9 @@ def _migrate_player_logs(db_name: str):
         },
         'bet_log': {
             'pred_id': 'TEXT',
+        },
+        'model_predictions': {
+            'is_playoff': 'INTEGER DEFAULT 0',
         },
     }
 

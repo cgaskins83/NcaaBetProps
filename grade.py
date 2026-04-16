@@ -14,6 +14,29 @@ from datetime import datetime, date
 
 from config import DB_NAME as DB_PATH
 
+# NBA playoff window — April 19 through June 30 (inclusive) each year.
+# Predictions saved on any date in this range are flagged is_playoff=1.
+_PLAYOFF_START = (4, 19)   # (month, day)
+_PLAYOFF_END   = (6, 30)
+
+
+def is_playoff_game(game_date: str | None = None) -> int:
+    """
+    Returns 1 if game_date falls within the NBA playoff window, 0 otherwise.
+    Accepts 'YYYY/MM/DD', 'YYYY-MM-DD', or None (uses today).
+    """
+    if game_date:
+        normalized = game_date.replace("/", "-")
+        try:
+            d = datetime.strptime(normalized[:10], "%Y-%m-%d").date()
+        except ValueError:
+            d = date.today()
+    else:
+        d = date.today()
+
+    md = (d.month, d.day)
+    return 1 if _PLAYOFF_START <= md <= _PLAYOFF_END else 0
+
 # Stat column name in player_logs for each tracked stat
 STAT_COL_MAP = {
     "points":   "points",
@@ -57,9 +80,15 @@ def ensure_table():
                 signal       TEXT,
                 actual_val   REAL,
                 result       TEXT DEFAULT 'Pending',
-                graded_at    TEXT
+                graded_at    TEXT,
+                is_playoff   INTEGER DEFAULT 0
             )
         """)
+        # Non-breaking migration for existing DBs that already have the table
+        # but were created before is_playoff was added.
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(model_predictions)")}
+        if 'is_playoff' not in existing:
+            conn.execute("ALTER TABLE model_predictions ADD COLUMN is_playoff INTEGER DEFAULT 0")
     _table_ready = True
 
 
@@ -74,12 +103,17 @@ def save_prediction(sport: str, player: str, team: str, opponent: str,
     """
     Log a model prediction. Call when user clicks "Track Prediction".
     Returns the pred_id so UI can confirm the save.
+
+    is_playoff is set automatically based on game_date (or today when absent).
+    April 19 – June 30 → is_playoff=1.
     """
     if pred_median is None:
         return None
 
-    edge   = round(pred_median - line, 2)
-    signal = "OVER" if edge > 0 else ("UNDER" if edge < 0 else "PASS")
+    edge       = round(pred_median - line, 2)
+    signal     = "OVER" if edge > 0 else ("UNDER" if edge < 0 else "PASS")
+    gdate      = game_date or date.today().strftime('%Y/%m/%d')
+    playoff_fl = is_playoff_game(gdate)
 
     pred_id = str(uuid.uuid4())
     with get_db_conn() as conn:
@@ -87,15 +121,16 @@ def save_prediction(sport: str, player: str, team: str, opponent: str,
             INSERT INTO model_predictions
                 (pred_id, saved_at, sport, player, team, opponent,
                  game_date, stat, line, pred_floor, pred_median, pred_ceiling,
-                 edge, signal, result)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending')
+                 edge, signal, result, is_playoff)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending',?)
         """, (
             pred_id,
             datetime.now().strftime('%Y-%m-%d %H:%M'),
             sport, player, team, opponent,
-            game_date or date.today().strftime('%Y/%m/%d'),
+            gdate,
             stat, line, pred_floor, pred_median, pred_ceiling,
             edge, signal,
+            playoff_fl,
         ))
     return pred_id
 
@@ -162,17 +197,22 @@ def get_calibration_bias(stat: str, sport: str = 'NBA') -> float:
     Returns mean(pred_median - actual) from graded predictions for this stat+sport.
     Positive = model over-projects, negative = under-projects.
     Returns 0.0 if fewer than 10 graded samples exist (not enough signal).
+
+    Only uses rows that share the same is_playoff value as today's date so
+    regular-season calibration is never diluted by playoff variance (or vice versa).
     """
     import pandas as pd
+    current_playoff = is_playoff_game()
     try:
         with get_db_conn() as conn:
             df = pd.read_sql_query("""
                 SELECT pred_median, actual_val
                 FROM model_predictions
                 WHERE sport = ? AND stat = ?
+                  AND is_playoff = ?
                   AND result NOT IN ('Pending', 'Graded')
                   AND actual_val IS NOT NULL AND pred_median IS NOT NULL
-            """, conn, params=(sport, stat))
+            """, conn, params=(sport, stat, current_playoff))
         if len(df) < 10:
             return 0.0
         return round(float((df['pred_median'] - df['actual_val']).mean()), 3)
