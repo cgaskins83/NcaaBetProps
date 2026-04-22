@@ -8,6 +8,7 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from grade import save_prediction
+from features_core import get_live_features, get_opponent_defense_vs_position
 
 st.set_page_config(page_title="FMR PLYR | WNBA Edge Engine", page_icon="🏀", layout="wide")
 
@@ -161,99 +162,6 @@ def calc_implied_prob(odds: int) -> float:
     if odds < 0:  return (abs(odds) / (abs(odds) + 100)) * 100
     return (100 / (odds + 100)) * 100
 
-def get_opponent_defense(opponent_name, df):
-    games = df[df['opponent'] == opponent_name]
-    if games.empty:
-        return 18.0   # WNBA starter average fallback
-    return float(games.groupby('game_id')['points'].sum().tail(5).mean())
-
-def get_opponent_defense_vs_position(opponent_name, position, df):
-    if 'position' not in df.columns or pd.isna(position) or not position:
-        return get_opponent_defense(opponent_name, df)
-    games = df[(df['opponent'] == opponent_name) & (df['position'] == position)]
-    if games.empty:
-        return get_opponent_defense(opponent_name, df)
-    return float(games.groupby('game_id')['points'].sum().tail(5).mean())
-
-def get_live_features(p_data, opponent_name, df_full, manual_mins=None):
-    p_data = p_data.sort_values('game_date').copy()
-    p_data['ewma_pts']  = p_data['points'].ewm(span=5, adjust=False).mean()
-    p_data['ewma_mins'] = p_data['minutes'].ewm(span=5, adjust=False).mean()
-    p_data['ewma_fga']  = p_data['fga'].ewm(span=5, adjust=False).mean()
-
-    last_game = p_data.iloc[-1]
-    last_5    = p_data.tail(5)
-    last_3    = p_data.tail(3)
-
-    pts_std = last_5['points'].std()
-    if pd.isna(pts_std): pts_std = 0.0
-
-    # Cap days_rest at 10 using inter-game diff (not datetime.now())
-    if len(p_data) >= 2:
-        days_rest = min(int((p_data.iloc[-1]['game_date'] - p_data.iloc[-2]['game_date']).days), 10)
-    else:
-        days_rest = 3
-
-    opp_games = df_full[
-        (df_full['player_name'] == p_data.iloc[0]['player_name']) &
-        (df_full['opponent']    == opponent_name)
-    ]
-    if not opp_games.empty and 'is_home' in opp_games.columns:
-        is_home = int(opp_games.sort_values('game_date').iloc[-1]['is_home'])
-    else:
-        is_home = 1
-
-    player_position = p_data.iloc[0]['position'] if 'position' in p_data.columns else None
-    opp_def_rating  = get_opponent_defense_vs_position(opponent_name, player_position, df_full)
-
-    # Extended features
-    pts_last_3  = float(last_3['points'].mean())
-    mins_last_3 = max(float(last_3['minutes'].mean()), 1.0)
-    pts_last_5  = float(last_5['points'].mean())
-    mins_last_5 = max(float(last_5['minutes'].mean()), 1.0)
-    fta_last_3  = float(last_3['fta'].mean()) if 'fta' in last_3.columns else 0.0
-    tov_last_3  = float(last_3['tov'].mean()) if 'tov' in last_3.columns else 0.0
-    fga_last_3  = float(last_3['fga'].mean()) if 'fga' in last_3.columns else 0.0
-    usg_proxy    = (fga_last_3 + 0.44 * fta_last_3 + tov_last_3) / (mins_last_3 + 1.0)
-    volume_proxy = usg_proxy * mins_last_3
-    form_trend   = (pts_last_3 / mins_last_3) - (pts_last_5 / mins_last_5)
-    season_avg_pts = float(p_data['points'].mean())
-
-    # Rebounds & assists
-    has_reb = 'rebounds' in p_data.columns
-    has_ast = 'assists'  in p_data.columns
-    ewma_reb       = float(p_data['rebounds'].ewm(span=5, adjust=False).mean().iloc[-1]) if has_reb else 0.0
-    ewma_ast       = float(p_data['assists'].ewm(span=5, adjust=False).mean().iloc[-1])  if has_ast else 0.0
-    reb_std_last_5 = float(last_5['rebounds'].std()) if has_reb else 0.0
-    ast_std_last_5 = float(last_5['assists'].std())  if has_ast else 0.0
-    if np.isnan(reb_std_last_5): reb_std_last_5 = 0.0
-    if np.isnan(ast_std_last_5): ast_std_last_5 = 0.0
-    season_avg_reb = float(p_data['rebounds'].mean()) if has_reb else 0.0
-    season_avg_ast = float(p_data['assists'].mean())  if has_ast else 0.0
-
-    ewma_mins = manual_mins if manual_mins is not None else float(last_game['ewma_mins'])
-
-    return {
-        'ewma_pts':            float(last_game['ewma_pts']),
-        'ewma_mins':           ewma_mins,
-        'ewma_fga':            float(last_game['ewma_fga']),
-        'ewma_reb':            ewma_reb,
-        'ewma_ast':            ewma_ast,
-        'is_home':             is_home,
-        'pts_std_last_5':      pts_std,
-        'reb_std_last_5':      reb_std_last_5,
-        'ast_std_last_5':      ast_std_last_5,
-        'days_rest':           days_rest,
-        'opp_def_vs_position': opp_def_rating,
-        'fta_last_3':          fta_last_3,
-        'tov_last_3':          tov_last_3,
-        'volume_proxy':        volume_proxy,
-        'form_trend':          form_trend,
-        'season_avg_pts':      season_avg_pts,
-        'season_avg_reb':      season_avg_reb,
-        'season_avg_ast':      season_avg_ast,
-    }
-
 
 # ==========================================
 # 4. FRONT-END UI
@@ -311,7 +219,7 @@ with master_tab1:
             p_data = df[df['player_name'] == player]
             if len(p_data) < 5: continue
             try:
-                feats = get_live_features(p_data, selected_opp, df)
+                feats = get_live_features(p_data, selected_opp, df, sport='WNBA')
                 row   = {"Player": player, "Proj. Mins": _safe_round(feats['ewma_mins'])}
                 if model_low:
                     row["🧊 Pts Floor"]  = _safe_round(_predict(model_low,     feats, player_features))
@@ -333,7 +241,7 @@ with master_tab1:
         if len(p_data) < 5:
             st.error(f"Not enough data for {selected_player} (need 5+ games).")
         else:
-            base_features = get_live_features(p_data, selected_opp, df)
+            base_features = get_live_features(p_data, selected_opp, df, sport='WNBA')
             col_ov1, col_ov2, col_ov3 = st.columns(3)
             with col_ov1:
                 new_mins = st.slider("Projected Mins", 0.0, 40.0, float(base_features['ewma_mins']), 0.1)
@@ -342,7 +250,7 @@ with master_tab1:
             with col_ov3:
                 key_teammate_out = st.checkbox("Key Teammate Out? (Usage Bump)")
 
-            ff = get_live_features(p_data, selected_opp, df, manual_mins=new_mins)
+            ff = get_live_features(p_data, selected_opp, df, manual_mins=new_mins, sport='WNBA')
             if key_teammate_out: ff['ewma_fga']  *= 1.15
             if not is_starter:   ff['ewma_mins'] *= 0.60
 
@@ -561,7 +469,7 @@ with master_tab3:
             continue
 
         try:
-            feats       = get_live_features(p_data, opponent, df)
+            feats       = get_live_features(p_data, opponent, df, sport='WNBA')
             proj_floor  = _predict(m_low,  feats, feat_list)
             proj_median = _predict(m_mid,  feats, feat_list)
             proj_ceil   = _predict(m_high, feats, feat_list)

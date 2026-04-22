@@ -8,6 +8,7 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from grade import save_prediction
+from features_core import get_live_features as _core_get_live_features, get_opponent_defense_vs_position
 from tournament_utils import (
     is_tournament_period, is_conference_tourney_period,
     get_tournament_game_flag, adjust_tournament_prediction,
@@ -270,112 +271,21 @@ def calc_implied_prob(odds: int) -> float:
     if odds < 0: return (abs(odds) / (abs(odds) + 100)) * 100
     else: return (100 / (odds + 100)) * 100
 
-# FIX (Task 4): gender-specific fallbacks — NCAAW team avg ~65, NCAAM ~77.
-# A single 65.0 was biasing NCAAM projections downward for unknown opponents.
-_DEFENSE_FALLBACK = {'W': 65.0, 'M': 77.0, 'B': 18.0}
-
-def get_opponent_defense(opponent_name, df, gender='W'):
-    games = df[df['opponent'] == opponent_name]
-    if games.empty:
-        return _DEFENSE_FALLBACK.get(gender, 65.0)
-    return float(games.groupby('game_id')['points'].sum().tail(5).mean())
-
-def get_opponent_defense_vs_position(opponent_name, position, df, gender='W'):
-    if 'position' not in df.columns or pd.isna(position) or not position:
-        return get_opponent_defense(opponent_name, df, gender=gender)
-    games = df[(df['opponent'] == opponent_name) & (df['position'] == position)]
-    if games.empty:
-        return get_opponent_defense(opponent_name, df, gender=gender)
-    return float(games.groupby('game_id')['points'].sum().tail(5).mean())
-
 def get_live_features(p_data, opponent_name, df_full, manual_mins=None, gender='W'):
-    p_data = p_data.sort_values('game_date').copy()
+    """NCAA wrapper around features_core.get_live_features.
 
-    # FIX (Task 2): No shift(1) here — inference correctly uses full history because
-    # we are predicting a future game, not a past one. The EWMA at iloc[-1] includes
-    # the most recent game, which is appropriate pre-game context.
-    p_data['ewma_pts']  = p_data['points'].ewm(span=5, adjust=False).mean()
-    p_data['ewma_mins'] = p_data['minutes'].ewm(span=5, adjust=False).mean()
-    p_data['ewma_fga']  = p_data['fga'].ewm(span=5, adjust=False).mean()
-
-    last_game = p_data.iloc[-1]
-    last_5    = p_data.tail(5)
-    last_3    = p_data.tail(3)
-
-    pts_std = last_5['points'].std()
-    if pd.isna(pts_std): pts_std = 0.0
-
-    # FIX (Task 3): use inter-game diff and cap at 10 to match training distribution.
-    # datetime.now() was returning 200+ days off-season, a value the model never saw.
-    if len(p_data) >= 2:
-        days_rest = min(int((p_data.iloc[-1]['game_date'] - p_data.iloc[-2]['game_date']).days), 10)
-    else:
-        days_rest = 3  # default for first game, matches features.py
-
-    # is_home: read from DB column, fall back to 1 if unknown
-    opp_games = df_full[(df_full['player_name'] == p_data.iloc[0]['player_name']) &
-                        (df_full['opponent'] == opponent_name)]
-    if not opp_games.empty and 'is_home' in opp_games.columns:
-        is_home = int(opp_games.sort_values('game_date').iloc[-1]['is_home'])
-    else:
-        is_home = 1
+    Applies the tournament neutral-site override after the core computation:
+    tournament games zero out home-court advantage regardless of the DB value.
+    """
+    sport = 'NCAAW' if gender == 'W' else 'NCAAM'
+    feats = _core_get_live_features(
+        p_data, opponent_name, df_full, manual_mins=manual_mins, sport=sport
+    )
+    # Tournament override: neutral site → no home advantage
     team_name = p_data.iloc[0]['team_name'] if 'team_name' in p_data.columns else ''
     if get_tournament_game_flag(team_name, str(opponent_name), gender=gender) == 1:
-        is_home = 0
-
-    player_position = p_data.iloc[0]['position'] if 'position' in p_data.columns else None
-    opp_def_rating  = get_opponent_defense_vs_position(
-        opponent_name, player_position, df_full, gender=gender
-    )
-
-    # Extended features (Task 1)
-    pts_last_3  = float(last_3['points'].mean())
-    mins_last_3 = max(float(last_3['minutes'].mean()), 1.0)
-    pts_last_5  = float(last_5['points'].mean())
-    mins_last_5 = max(float(last_5['minutes'].mean()), 1.0)
-    fta_last_3  = float(last_3['fta'].mean())  if 'fta'  in last_3.columns else 0.0
-    tov_last_3  = float(last_3['tov'].mean())  if 'tov'  in last_3.columns else 0.0
-    fga_last_3  = float(last_3['fga'].mean())  if 'fga'  in last_3.columns else 0.0
-
-    usg_proxy    = (fga_last_3 + 0.44 * fta_last_3 + tov_last_3) / (mins_last_3 + 1.0)
-    volume_proxy = usg_proxy * mins_last_3
-    form_trend   = (pts_last_3 / mins_last_3) - (pts_last_5 / mins_last_5)
-    season_avg_pts = float(p_data['points'].mean())
-
-    # Rebounds & assists EWMA (Task 5)
-    has_reb = 'rebounds' in p_data.columns
-    has_ast = 'assists'  in p_data.columns
-    ewma_reb = float(p_data['rebounds'].ewm(span=5, adjust=False).mean().iloc[-1]) if has_reb else 0.0
-    ewma_ast = float(p_data['assists'].ewm(span=5, adjust=False).mean().iloc[-1])  if has_ast else 0.0
-    reb_std_last_5 = float(last_5['rebounds'].std()) if has_reb else 0.0
-    ast_std_last_5 = float(last_5['assists'].std())  if has_ast else 0.0
-    if np.isnan(reb_std_last_5): reb_std_last_5 = 0.0
-    if np.isnan(ast_std_last_5): ast_std_last_5 = 0.0
-    season_avg_reb = float(p_data['rebounds'].mean()) if has_reb else 0.0
-    season_avg_ast = float(p_data['assists'].mean())  if has_ast else 0.0
-
-    ewma_mins = manual_mins if manual_mins is not None else float(last_game['ewma_mins'])
-
-    return {
-        'ewma_pts':            float(last_game['ewma_pts']),
-        'ewma_mins':           ewma_mins,
-        'ewma_fga':            float(last_game['ewma_fga']),
-        'ewma_reb':            ewma_reb,
-        'ewma_ast':            ewma_ast,
-        'is_home':             is_home,
-        'pts_std_last_5':      pts_std,
-        'reb_std_last_5':      reb_std_last_5,
-        'ast_std_last_5':      ast_std_last_5,
-        'days_rest':           days_rest,
-        'opp_def_vs_position': opp_def_rating,
-        'fta_last_3':          fta_last_3,
-        'tov_last_3':          tov_last_3,
-        'volume_proxy':        volume_proxy,
-        'form_trend':          form_trend,
-        'season_avg_pts':      season_avg_pts,
-        'season_avg_reb':      season_avg_reb,
-        'season_avg_ast':      season_avg_ast,
-    }
+        feats['is_home'] = 0
+    return feats
 
 # ==========================================
 # 4. FRONT-END UI

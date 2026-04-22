@@ -39,6 +39,7 @@ COOKIE_FILE = SCRIPT_DIR / ".prizepicks_cookie"
 sys.path.insert(0, str(APP_DIR))
 from config import DB_NAME
 from grade import save_prediction
+from features_core import get_live_features
 
 # ── PrizePicks league IDs ─────────────────────────────────────────────────────
 LEAGUE_IDS = {
@@ -271,92 +272,6 @@ def load_current_rosters(sport: str) -> dict[str, str]:
         return {}
 
 
-def build_features(p_data: pd.DataFrame, df_full: pd.DataFrame, is_home: int = 1, sport: str = "NBA") -> dict:
-    """Minimal feature builder matching predict_team.py's engineer_features output."""
-    p     = p_data.sort_values("game_date").copy()
-    last5 = p.tail(5)
-    last3 = p.tail(3)
-
-    def ewma(col):
-        return float(p[col].ewm(span=5, adjust=False).mean().iloc[-1]) if col in p.columns else 0.0
-
-    mins3 = max(float(last3["minutes"].mean()), 1.0)
-    mins5 = max(float(last5["minutes"].mean()), 1.0)
-    pts3  = float(last3["points"].mean())
-    pts5  = float(last5["points"].mean())
-    fga3  = float(last3["fga"].mean())  if "fga" in last3.columns else 0.0
-    fta3  = float(last3["fta"].mean())  if "fta" in last3.columns else 0.0
-    tov3  = float(last3["tov"].mean())  if "tov" in last3.columns else 0.0
-
-    days_rest = int((p.iloc[-1]["game_date"] - p.iloc[-2]["game_date"]).days) if len(p) >= 2 else 2
-    days_rest = min(days_rest, 10)
-
-    # Current-season slice — NBA season starts Oct 1; WNBA starts May 1
-    last_game  = p.iloc[-1]["game_date"]
-    if sport == "WNBA":
-        season_start = last_game.replace(month=5, day=1)
-    else:
-        # If we're before Oct 1, season started Oct 1 of the prior year
-        oct1 = last_game.replace(month=10, day=1)
-        season_start = oct1 if last_game >= oct1 else oct1.replace(year=oct1.year - 1)
-    p_season = p[p["game_date"] >= season_start]
-    if len(p_season) < 5:
-        p_season = p   # not enough season data yet, fall back to full history
-
-    season_avg = float(p_season["points"].mean())
-    home_hist  = p_season[p_season["is_home"] == 1]
-    away_hist  = p_season[p_season["is_home"] == 0]
-    home_avg   = float(home_hist["points"].mean()) if len(home_hist) >= 3 else season_avg
-    away_avg   = float(away_hist["points"].mean()) if len(away_hist) >= 3 else season_avg
-
-    # Opponent features — opponent unknown at fetch time, use league averages
-    # WNBA pace ~86 per 40 min (slower than NBA ~100 per 48 min); def rtg also lower
-    if sport == "WNBA":
-        opp_pace        = 86.0
-        opp_adj_def_rtg = 100.0
-        opp_def         = 100.0
-    else:
-        opp_pace        = 100.0
-        opp_adj_def_rtg = 110.0
-        opp_def         = 110.0
-
-    usg = (fga3 + 0.44 * fta3 + tov3) / (mins3 + 1.0)
-
-    return {
-        "ewma_pts":            ewma("points"),
-        "ewma_mins":           ewma("minutes"),
-        "ewma_fga":            ewma("fga"),
-        "ewma_reb":            ewma("rebounds"),
-        "ewma_ast":            ewma("assists"),
-        "ewma_stl":            ewma("steals"),
-        "ewma_blk":            ewma("blocks"),
-        "ewma_3pm":            ewma("threepm"),
-        "is_home":             is_home,
-        "is_b2b":              1 if days_rest <= 1 else 0,
-        "pts_std_last_5":      float(last5["points"].std() or 0),
-        "reb_std_last_5":      float(last5["rebounds"].std() or 0) if "rebounds" in last5.columns else 0.0,
-        "ast_std_last_5":      float(last5["assists"].std()  or 0) if "assists"  in last5.columns else 0.0,
-        "stl_std_last_5":      float(last5["steals"].std()   or 0) if "steals"   in last5.columns else 0.0,
-        "blk_std_last_5":      float(last5["blocks"].std()   or 0) if "blocks"   in last5.columns else 0.0,
-        "threepm_std_last_5":  float(last5["threepm"].std()  or 0) if "threepm"  in last5.columns else 0.0,
-        "days_rest":           days_rest,
-        "opp_def_vs_position": opp_def,
-        "opp_adj_def_rtg":     opp_adj_def_rtg,
-        "opp_pace":            opp_pace,
-        "fta_last_3":          fta3,
-        "tov_last_3":          tov3,
-        "volume_proxy":        usg * mins3,
-        "form_trend":          (pts3 / mins3) - (pts5 / mins5),
-        "season_avg_pts":      season_avg,
-        "season_avg_reb":      float(p_season["rebounds"].mean()) if "rebounds" in p_season.columns else 0.0,
-        "season_avg_ast":      float(p_season["assists"].mean())  if "assists"  in p_season.columns else 0.0,
-        "season_avg_stl":      float(p_season["steals"].mean())   if "steals"   in p_season.columns else 0.0,
-        "season_avg_blk":      float(p_season["blocks"].mean())   if "blocks"   in p_season.columns else 0.0,
-        "season_avg_3pm":      float(p_season["threepm"].mean())  if "threepm"  in p_season.columns else 0.0,
-        "player_home_avg_pts": home_avg,
-        "player_away_avg_pts": away_avg,
-        "home_away_split":     home_avg - away_avg,
-    }
 
 
 def predict_stat(bundle, features: dict):
@@ -479,10 +394,19 @@ def main():
                     if not any(_normalize_name(t) == _normalize_name(pp_team) for t in last5_teams):
                         new_team_warn.append(player)
 
-                cache_key = (db_name, is_home)
+                # Resolve opponent name from PrizePicks payload to DB team name
+                pp_opponent = row.get("opponent", "")
+                db_opponent = _resolve_player_name(pp_opponent, name_index) if pp_opponent else pp_opponent
+
+                cache_key = (db_name, db_opponent, is_home)
                 if cache_key not in feat_cache:
-                    feat_cache[cache_key] = build_features(p_data, df_full,
-                                                           is_home=is_home, sport=sport)
+                    feats = get_live_features(
+                        p_data, db_opponent, df_full, sport=sport
+                    )
+                    # Override is_home with the value from the PrizePicks payload
+                    # (more reliable than the last-game DB lookup for tonight's game)
+                    feats["is_home"] = is_home
+                    feat_cache[cache_key] = feats
                 feats = feat_cache[cache_key]
 
                 bfl, bmd, bce = bundles[stat]
