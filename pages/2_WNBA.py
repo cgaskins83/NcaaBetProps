@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from grade import save_prediction
 from features_core import get_live_features, get_opponent_defense_vs_position
+from injury_feed import get_injury_status, RISKY_STATUSES, CAUTION_STATUSES
 
 st.set_page_config(page_title="FMR PLYR | WNBA Edge Engine", page_icon="🏀", layout="wide")
 
@@ -237,6 +238,14 @@ with master_tab1:
         else:
             st.warning("Not enough historical data to project this roster.")
     else:
+        # Injury check
+        _inj = get_injury_status(selected_player, "WNBA")
+        if _inj:
+            if _inj["status"].lower() in RISKY_STATUSES:
+                st.error(f"🏥 **{selected_player} is {_inj['status']}** — do not bet this player tonight.")
+            else:
+                st.warning(f"⚠️ **{selected_player} is {_inj['status']}** — check latest news before betting.")
+
         p_data = df[df['player_name'] == selected_player]
         if len(p_data) < 5:
             st.error(f"Not enough data for {selected_player} (need 5+ games).")

@@ -40,6 +40,7 @@ sys.path.insert(0, str(APP_DIR))
 from config import DB_NAME
 from grade import save_prediction
 from features_core import get_live_features
+from injury_feed import get_injury_map, injury_badge, RISKY_STATUSES
 
 # ── PrizePicks league IDs ─────────────────────────────────────────────────────
 LEAGUE_IDS = {
@@ -424,8 +425,11 @@ def main():
             if edge >= 1.5:    signal = "OVER ▲"
             elif edge <= -1.5: signal = "UNDER ▼"
 
+        inj_badge = injury_badge(player, sport)
+
         results.append({
             "Player":    player,
+            "Injury":    inj_badge,
             "Team":      row["team"],
             "Opponent":  row.get("opponent", ""),
             "_is_home":  is_home,        # internal — used for display context
@@ -463,11 +467,15 @@ def main():
         print(f"No lines with |edge| >= {args.min_edge}")
     else:
         print(out.drop(columns=["_stat", "Opponent", "_is_home"], errors="ignore").to_string(index=False))
-        overs   = (out["Signal"] == "OVER ▲").sum()
-        unders  = (out["Signal"] == "UNDER ▼").sum()
-        no_edge = out["Signal"].isin(["", None]).sum()
-        no_data = out["Median"].isna().sum()
-        print(f"\n  OVER: {overs}  |  UNDER: {unders}  |  No edge: {no_edge}  |  No DB data: {no_data}")
+        overs    = (out["Signal"] == "OVER ▲").sum()
+        unders   = (out["Signal"] == "UNDER ▼").sum()
+        no_edge  = out["Signal"].isin(["", None]).sum()
+        no_data  = out["Median"].isna().sum()
+        injured  = out["Injury"].str.startswith("🏥").sum()
+        print(f"\n  OVER: {overs}  |  UNDER: {unders}  |  No edge: {no_edge}  |  No DB data: {no_data}", end="")
+        if injured:
+            print(f"  |  🏥 Out/Doubtful: {injured} (excluded from --track)", end="")
+        print()
         if not_in_db:
             missing = sorted(set(not_in_db))
             print(f"  Insufficient history <5 games ({len(missing)}): {', '.join(missing[:8])}"
@@ -482,7 +490,8 @@ def main():
         trackable = out[
             out["Signal"].isin(["OVER ▲", "UNDER ▼"]) &
             out["Median"].notna() &
-            out["Opponent"].astype(str).str.strip().ne("")   # skip if opponent unknown — would never grade
+            out["Opponent"].astype(str).str.strip().ne("") &   # skip if opponent unknown — would never grade
+            ~out["Injury"].str.startswith("🏥")               # skip Out/Doubtful players
         ]
         skipped_no_opp = (out["Signal"].isin(["OVER ▲", "UNDER ▼"]) & out["Median"].notna()).sum() - len(trackable)
         saved = 0
