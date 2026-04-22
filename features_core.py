@@ -36,15 +36,58 @@ def get_opponent_defense(opponent_name: str, df: pd.DataFrame, sport: str = "NBA
 
 
 def get_opponent_defense_vs_position(
-    opponent_name: str, position, df: pd.DataFrame, sport: str = "NBA"
+    opponent_name: str, position, df: pd.DataFrame, sport: str = "NBA",
+    league_avg_pace: float = None,
 ) -> float:
-    """Points allowed to players at this position by the opponent (last 5 games)."""
+    """Pace-normalized pts allowed per game to players at this position (last 5 games).
+
+    Formula: mean(pts_at_pos / possessions * 100) * league_avg_pace / 100
+    This converts raw pts into a per-100-possession efficiency then scales back to
+    per-game units using the league average pace, making comparisons across
+    fast/slow-paced opponents meaningful.
+    Falls back to total team defense when position data is missing.
+    """
     if "position" not in df.columns or pd.isna(position) or not position:
         return get_opponent_defense(opponent_name, df, sport=sport)
-    games = df[(df["opponent"] == opponent_name) & (df["position"] == position)]
-    if games.empty:
+
+    pos_games = df[(df["opponent"] == opponent_name) & (df["position"] == position)]
+    if pos_games.empty:
         return get_opponent_defense(opponent_name, df, sport=sport)
-    return float(games.groupby("game_id")["points"].sum().tail(5).mean())
+
+    pts_at_pos = pos_games.groupby("game_id")["points"].sum()
+
+    # Compute per-game possessions for the opponent team (as offense)
+    opp_off = df[df["team_name"] == opponent_name]
+    if not opp_off.empty and "fga" in opp_off.columns:
+        tg = opp_off.groupby("game_id").agg(
+            fga=("fga", "sum"), fta=("fta", "sum"), tov=("tov", "sum")
+        )
+        tg["poss"] = (tg["fga"] + 0.44 * tg["fta"] + tg["tov"]).clip(lower=1)
+        combined = (
+            pd.DataFrame({"pts": pts_at_pos})
+            .join(tg[["poss"]], how="inner")
+            .tail(5)
+        )
+        if combined.empty:
+            return get_opponent_defense(opponent_name, df, sport=sport)
+
+        eff = float((combined["pts"] / combined["poss"] * 100).mean())
+
+        # Resolve league avg pace — compute once if not supplied by caller
+        if league_avg_pace is None:
+            if "fga" in df.columns:
+                all_tg = df.groupby("game_id").agg(
+                    fga=("fga", "sum"), fta=("fta", "sum"), tov=("tov", "sum")
+                )
+                all_tg["poss"] = all_tg["fga"] + 0.44 * all_tg["fta"] + all_tg["tov"]
+                league_avg_pace = float(all_tg["poss"].mean()) if not all_tg.empty else _sport_defaults(sport)["opp_pace"]
+            else:
+                league_avg_pace = _sport_defaults(sport)["opp_pace"]
+
+        return eff * league_avg_pace / 100.0
+    else:
+        # No possession columns — fall back to raw pts at position
+        return float(pts_at_pos.tail(5).mean())
 
 
 def get_live_features(
@@ -101,10 +144,20 @@ def get_live_features(
     else:
         is_home = 1  # unknown — default to home
 
+    # ── League avg pace (used to pace-normalise position defense) ─────────────
+    if "fga" in df_full.columns:
+        _tg_all = df_full.groupby("game_id").agg(
+            fga=("fga", "sum"), fta=("fta", "sum"), tov=("tov", "sum")
+        )
+        _tg_all["poss"] = _tg_all["fga"] + 0.44 * _tg_all["fta"] + _tg_all["tov"]
+        _league_pace = float(_tg_all["poss"].mean()) if not _tg_all.empty else defaults["opp_pace"]
+    else:
+        _league_pace = defaults["opp_pace"]
+
     # ── Opponent defensive context ─────────────────────────────────────────────
     player_position = p_data.iloc[0]["position"] if "position" in p_data.columns else None
     opp_def_rating  = get_opponent_defense_vs_position(
-        opponent_name, player_position, df_full, sport=sport
+        opponent_name, player_position, df_full, sport=sport, league_avg_pace=_league_pace
     )
 
     # Opponent pace and pace-adjusted defensive efficiency (last 5 team games)

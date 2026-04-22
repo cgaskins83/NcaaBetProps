@@ -111,6 +111,38 @@ def engineer_features(df):
     _adj_def_lookup  = dict(zip(zip(_tg2['team_name'], _tg2['game_date']), _tg2['adj_def_ewma']))
     print(f"📐 Team pace/defense pre-computed — {len(_pace_lookup)} team-game entries")
 
+    # ── Position-adjusted defensive efficiency (pace-normalised) pre-computed ──
+    # Fixes two prior bugs: (a) training was passing per-player history instead of
+    # the full df, so position defense degenerated to this-player-vs-this-opponent;
+    # (b) raw pts at position conflates pace — a fast-paced game inflates the number.
+    # Now: eff_at_pos = pts_scored_at_pos / opponent_possessions * 100, EWMA span=5,
+    # shift(1) to prevent leakage. Scaled back to per-game: eff * league_avg_pace/100.
+    _pos_game = (
+        df.groupby(['opponent', 'game_id', 'game_date', 'position'])['points']
+        .sum()
+        .reset_index()
+    )
+    _pos_game.columns = ['opp_name', 'game_id', 'game_date', 'position', 'pts_at_pos']
+    _opp_poss_df = _tg[['team_name', 'game_id', 'possessions']].rename(
+        columns={'team_name': 'opp_name'}
+    )
+    _pos_merged = _pos_game.merge(_opp_poss_df, on=['opp_name', 'game_id'], how='left')
+    _pos_merged['possessions'] = _pos_merged['possessions'].clip(lower=1)
+    _pos_merged['def_eff_at_pos'] = _pos_merged['pts_at_pos'] / _pos_merged['possessions'] * 100
+    _pos_merged = _pos_merged.sort_values(['opp_name', 'position', 'game_date'])
+    _pos_merged['def_eff_ewma'] = _pos_merged.groupby(['opp_name', 'position'])[
+        'def_eff_at_pos'
+    ].transform(lambda x: x.ewm(span=5, adjust=False).mean().shift(1))
+    _pos_merged['opp_def_vs_position_val'] = _pos_merged['def_eff_ewma'] * _LEAGUE_AVG_PACE / 100.0
+    _pos_def_lookup = dict(
+        zip(
+            zip(_pos_merged['opp_name'], _pos_merged['position'], _pos_merged['game_date']),
+            _pos_merged['opp_def_vs_position_val'],
+        )
+    )
+    _FALLBACK_POS_DEF = _LEAGUE_AVG_DEF * _LEAGUE_AVG_PACE / 100.0
+    print(f"📐 Position defense pre-computed — {len(_pos_def_lookup)} (opp, pos, date) entries")
+
     features_list = []
 
     for player, p_data in df.groupby('player_name'):
@@ -195,11 +227,10 @@ def engineer_features(df):
             if pd.isna(opp_pace):        opp_pace        = _LEAGUE_AVG_PACE
             if pd.isna(opp_adj_def_rtg): opp_adj_def_rtg = _LEAGUE_AVG_DEF
 
-            opp_def_rating = get_opponent_defense_vs_position(
-                opponent_name=current_game['opponent'],
-                position=player_position,
-                df=history
-            )
+            _pos_key = (current_game['opponent'], player_position, current_game['game_date'])
+            opp_def_rating = _pos_def_lookup.get(_pos_key, _FALLBACK_POS_DEF)
+            if pd.isna(opp_def_rating):
+                opp_def_rating = _FALLBACK_POS_DEF
 
             # Extended features (Task 1)
             pts_last_3  = float(last_3['points'].mean())

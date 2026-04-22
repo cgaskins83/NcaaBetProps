@@ -110,3 +110,17 @@ if __name__ == "__main__":
             update_daily(force_refresh=force, sport_path=path, gender=gender)
         except Exception as exc:
             logging.error(f"=== {name} update failed: {exc} — continuing to next sport ===")
+
+    # ── Weekly model retraining (Mondays only) ─────────────────────────────────
+    # Run after all sports have been updated so the training data is fresh.
+    # Render cron fires daily at noon UTC; the weekday check keeps retraining weekly.
+    if datetime.now().weekday() == 0:   # 0 = Monday
+        logging.info("=== Monday retraining run ===")
+        try:
+            from retrain import retrain_gender, GENDER_TO_SPORT
+            all_stats = ['points', 'rebounds', 'assists', 'steals', 'blocks', 'threepm']
+            for _, _, gender in sports:
+                retrain_gender(gender, all_stats)
+            logging.info("=== Retraining complete ===")
+        except Exception as exc:
+            logging.error(f"=== Retraining failed (non-fatal): {exc} ===")
