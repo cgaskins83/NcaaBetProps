@@ -65,10 +65,6 @@ with st.sidebar:
 
 st.divider()
 
-# ── Fetch + score button ───────────────────────────────────────────────────────
-if st.button("🔄 Fetch Lines & Build Slate", type="primary"):
-    st.session_state["opt_results"] = None   # clear previous run
-
 @st.cache_data(ttl=300, show_spinner="Fetching PrizePicks lines…")
 def _fetch_and_score(sport: str) -> pd.DataFrame:
     """
@@ -135,7 +131,7 @@ def _fetch_and_score(sport: str) -> pd.DataFrame:
             "team":      team,
             "opponent":  opp,
             "game":      f"{row.get('game_time', '')}",
-            "game_key":  frozenset({team, opp}),   # used for same-game cap
+            "game_key":  str(sorted([team, opp])),   # used for same-game cap
             "stat":      row["pp_stat"],
             "_stat":     stat,
             "odds_type": row["odds_type"],
@@ -246,12 +242,8 @@ def _find_best_combos(
         })
     return results
 
-# Convert game_key (frozenset) to string for JSON serialization
-top_pool_ser = top_pool.copy()
-top_pool_ser["game_key"] = top_pool_ser["game_key"].apply(lambda s: str(sorted(s)))
-
 combos = _find_best_combos(
-    top_pool_ser.to_json(orient="records"),
+    top_pool.to_json(orient="records"),
     n_legs, max_same_game
 )
 

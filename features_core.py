@@ -212,10 +212,6 @@ def get_live_features(
     stl_std_last_5     = float(last_5["steals"].std()   or 0.0) if has_stl else 0.0
     blk_std_last_5     = float(last_5["blocks"].std()   or 0.0) if has_blk else 0.0
     threepm_std_last_5 = float(last_5["threepm"].std()  or 0.0) if has_3pm else 0.0
-    for v in [reb_std_last_5, ast_std_last_5, stl_std_last_5, blk_std_last_5, threepm_std_last_5]:
-        if np.isnan(v):
-            v = 0.0  # noqa: W0612 (local reassignment intentional)
-    # Re-check NaN explicitly since the loop above reassigns a local
     if np.isnan(reb_std_last_5):     reb_std_last_5     = 0.0
     if np.isnan(ast_std_last_5):     ast_std_last_5     = 0.0
     if np.isnan(stl_std_last_5):     stl_std_last_5     = 0.0

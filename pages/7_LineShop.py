@@ -302,6 +302,11 @@ m4.metric("Injured (Out/Doubtful)", injured)
 st.divider()
 
 # ── Discrepancy highlights ─────────────────────────────────────────────────────
+def _color_signal(val):
+    if "OVER" in str(val):  return "color: #4ade80; font-weight: bold"
+    if "UNDER" in str(val): return "color: #f87171; font-weight: bold"
+    return ""
+
 discord = view[view["Line Diff"] > 0].sort_values("Line Diff", ascending=False)
 if not discord.empty:
     st.subheader("⚡ Line Discrepancies")
@@ -318,11 +323,6 @@ if not discord.empty:
             return ""
         except Exception:
             return ""
-
-    def _color_signal(val):
-        if "OVER" in str(val):  return "color: #4ade80; font-weight: bold"
-        if "UNDER" in str(val): return "color: #f87171; font-weight: bold"
-        return ""
 
     cols = ["Player", "Injury", "Stat", "PP Line", "UD Line", "DB Line",
             "Line Diff", "Median", "Best Signal"]
