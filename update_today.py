@@ -98,6 +98,29 @@ def update_daily(force_refresh=False, sport_path='womens-college-basketball', ge
 if __name__ == "__main__":
     # Usage: 'python update_today.py' or 'python update_today.py --force'
     force = "--force" in sys.argv
+
+    # ── Auto-refresh pick'em platform tokens ───────────────────────────────────
+    # Runs before data updates so fresh tokens are ready for any CLI calls
+    # made during or after the update. Silently skips platforms with no creds.
+    try:
+        from token_manager import refresh_all, token_age_hours
+        # Only refresh if token is older than 20 hours (avoids hammering login API)
+        needs_refresh = any(
+            (token_age_hours(p) or 999) > 20
+            for p in ["prizepicks", "underdog", "dabble"]
+        )
+        if needs_refresh:
+            logging.info("=== Refreshing pick'em platform tokens ===")
+            results = refresh_all(silent_if_no_creds=True)
+            for platform, ok in results.items():
+                if ok:
+                    logging.info(f"   ✅ {platform.title()} token refreshed")
+                elif ok is False:
+                    pass  # no creds stored — silent skip
+        else:
+            logging.info("=== Platform tokens still fresh — skipping refresh ===")
+    except Exception as exc:
+        logging.warning(f"=== Token refresh failed (non-fatal): {exc} ===")
     sports = [
         ("NCAAW", 'womens-college-basketball', 'W'),
         ("NCAAM", 'mens-college-basketball',   'M'),

@@ -17,8 +17,11 @@ pip-log.txt
 pip-delete-this-directory.txt
 
 # --- SENSITIVE INFO ---
-# If you ever add API keys for Unrivaled or WNBA data
 .env
+.credentials.json
+.prizepicks_cookie
+.underdog_token
+.dabble_token
 
 # --- SYSTEM & EDITORS ---
 .DS_Store

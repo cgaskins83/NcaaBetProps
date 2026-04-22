@@ -70,9 +70,36 @@ with st.sidebar:
     ud_ready = UD_TOKEN_FILE.exists()
     db_ready = DB_TOKEN_FILE.exists()
 
-    st.write(f"{'✅' if pp_ready else '❌'} PrizePicks {'(cookie saved)' if pp_ready else '— run --set-cookie'}")
-    st.write(f"{'✅' if ud_ready else '❌'} Underdog {'(token saved)' if ud_ready else '— run --set-token'}")
-    st.write(f"{'✅' if db_ready else '❌'} Dabble {'(token saved)' if db_ready else '— run --set-token'}")
+    try:
+        from token_manager import token_age_hours
+        _pp_age = token_age_hours("prizepicks")
+        _ud_age = token_age_hours("underdog")
+        _db_age = token_age_hours("dabble")
+    except Exception:
+        _pp_age = _ud_age = _db_age = None
+
+    def _status_line(name, ready, age):
+        if not ready:
+            return f"❌ {name} — not configured"
+        if age is None:
+            return f"✅ {name} — token saved"
+        if age > 22:
+            return f"⚠️ {name} — token {age:.0f}h old (may be expired)"
+        return f"✅ {name} — token {age:.0f}h old"
+
+    st.write(_status_line("PrizePicks", pp_ready, _pp_age))
+    st.write(_status_line("Underdog",   ud_ready, _ud_age))
+    st.write(_status_line("Dabble",     db_ready, _db_age))
+
+    stale = any(a and a > 22 for a in [_pp_age, _ud_age, _db_age] if a)
+    if stale:
+        st.warning(
+            "One or more tokens may be expired.\n\n"
+            "Run to auto-refresh (requires stored credentials):\n"
+            "```\npython3 token_manager.py --refresh all\n```\n"
+            "Or set up auto-refresh:\n"
+            "```\npython3 token_manager.py --set prizepicks\n```"
+        )
 
     if not any([pp_ready, ud_ready, db_ready]):
         st.error("No platforms configured. See the docstring at the top of this file for setup.")
