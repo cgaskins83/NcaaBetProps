@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from grade import save_prediction, get_calibration_bias, get_hit_rate_by_edge
 from features_core import get_live_features, get_opponent_defense_vs_position
+from poisson_utils import load_poisson_bundle as _load_poisson_bundle, predict_mu_sigma, pick_ev
 
 st.set_page_config(page_title="FMR PLYR | NBA Edge Engine", page_icon="🏀", layout="wide")
 
@@ -294,6 +295,19 @@ def load_models():
     return pts, reb, ast, stl, blk, threepm, team_model, team_features
 
 
+@st.cache_resource
+def load_poisson_models():
+    """Load NBA Poisson models for all stats. Returns dict {stat: bundle|None}."""
+    return {
+        'points':   _load_poisson_bundle('n', 'points'),
+        'rebounds': _load_poisson_bundle('n', 'rebounds'),
+        'assists':  _load_poisson_bundle('n', 'assists'),
+        'steals':   _load_poisson_bundle('n', 'steals'),
+        'blocks':   _load_poisson_bundle('n', 'blocks'),
+        'threepm':  _load_poisson_bundle('n', 'threepm'),
+    }
+
+
 # ==========================================
 # 3. HELPER FUNCTIONS
 # ==========================================
@@ -311,6 +325,7 @@ st.title("🏀 FMR PLYR: NBA Edge Engine")
 st.markdown("Quantile Boosting & Net Rating Architecture — NBA Player Props & Game Spreads.")
 
 _pts_models, _reb_models, _ast_models, _stl_models, _blk_models, _3pm_models, model_team, team_features = load_models()
+poisson_models = load_poisson_models()
 model_low,     model_mid,     model_high,     player_features = _pts_models
 model_reb_low, model_reb_mid, model_reb_high, reb_features    = _reb_models
 model_ast_low, model_ast_mid, model_ast_high, ast_features    = _ast_models
@@ -600,7 +615,7 @@ with master_tab1:
 
             st.subheader("⚖️ The Edge Calculator")
 
-            def _edge_ui(med, fl, ce, default_line, key):
+            def _edge_ui(med, fl, ce, default_line, key, poisson_bundle=None, features=None):
                 t_books, t_dfs = st.tabs(["Traditional Sportsbooks (+EV)", "DFS / Pick'em Apps"])
                 with t_books:
                     ev1, ev2, ev3 = st.columns(3)
@@ -699,6 +714,23 @@ with master_tab1:
                         elif edge_dfs < -1.5: st.success(f"📉 PLAY LESS: -{abs(edge_dfs):.1f} pts. (Floor: {fl:.1f})")
                         else:                 st.warning("⚠️ STAY AWAY: Line is perfectly set.")
 
+                    # ── Pick'em EV via Normal(mu, sqrt(phi*mu)) ──────────────────
+                    if poisson_bundle is not None and features is not None:
+                        _mu, _sigma = predict_mu_sigma(poisson_bundle, features)
+                        if _mu is not None:
+                            _po, _pu, _ev = pick_ev(_mu, dfs_line, _sigma)
+                            ep1, ep2, ep3 = st.columns(3)
+                            ep1.metric("P(Over)",    f"{_po:.1%}")
+                            ep2.metric("P(Under)",   f"{_pu:.1%}")
+                            ep3.metric("Pick'em EV", f"{_ev:+.1%}",
+                                       help="EV = max(P(O),P(U)) × 2 − 1. Positive = edge per leg (no juice).")
+                            if _ev >= 0.08:
+                                st.success(f"🎯 Strong pick'em edge: {_ev:+.1%} EV per leg — {'OVER' if _po > _pu else 'UNDER'}")
+                            elif _ev >= 0.02:
+                                st.info(f"Pick'em lean: {_ev:+.1%} EV — {'OVER' if _po > _pu else 'UNDER'}")
+                            elif _ev <= 0:
+                                st.warning("No pick'em edge at this line — model is near 50/50.")
+
                 # ── Alt Line Scanner ──────────────────────────────────────────────
                 with st.expander("🔍 Alt Line Scanner — find your break-even line"):
                     scan_min = st.number_input("Scan from", value=max(0.5, default_line - 8.0), step=0.5, key=f"scan_min_{key}")
@@ -725,22 +757,28 @@ with master_tab1:
                 ["Points", "Rebounds", "Assists", "Steals", "Blocks", "3PM"]
             )
             with prop_tab_pts:
-                if pred_median is not None: _edge_ui(pred_median, pred_floor, pred_ceiling, 20.5, "n_pts")
+                if pred_median is not None: _edge_ui(pred_median, pred_floor, pred_ceiling, 20.5, "n_pts",
+                    poisson_bundle=poisson_models.get('points'), features=ff)
                 else: st.info("Train points model: `python3 predict_team.py --gender N`")
             with prop_tab_reb:
-                if reb_median is not None: _edge_ui(reb_median, reb_floor, reb_ceiling, 5.5, "n_reb")
+                if reb_median is not None: _edge_ui(reb_median, reb_floor, reb_ceiling, 5.5, "n_reb",
+                    poisson_bundle=poisson_models.get('rebounds'), features=ff)
                 else: st.info("Train rebounds model: `python3 predict_team.py --stat rebounds --gender N`")
             with prop_tab_ast:
-                if ast_median is not None: _edge_ui(ast_median, ast_floor, ast_ceiling, 4.5, "n_ast")
+                if ast_median is not None: _edge_ui(ast_median, ast_floor, ast_ceiling, 4.5, "n_ast",
+                    poisson_bundle=poisson_models.get('assists'), features=ff)
                 else: st.info("Train assists model: `python3 predict_team.py --stat assists --gender N`")
             with prop_tab_stl:
-                if stl_median is not None: _edge_ui(stl_median, stl_floor, stl_ceiling, 1.5, "n_stl")
+                if stl_median is not None: _edge_ui(stl_median, stl_floor, stl_ceiling, 1.5, "n_stl",
+                    poisson_bundle=poisson_models.get('steals'), features=ff)
                 else: st.info("Train steals model: `python3 predict_team.py --stat steals --gender N`")
             with prop_tab_blk:
-                if blk_median is not None: _edge_ui(blk_median, blk_floor, blk_ceiling, 0.5, "n_blk")
+                if blk_median is not None: _edge_ui(blk_median, blk_floor, blk_ceiling, 0.5, "n_blk",
+                    poisson_bundle=poisson_models.get('blocks'), features=ff)
                 else: st.info("Train blocks model: `python3 predict_team.py --stat blocks --gender N`")
             with prop_tab_3pm:
-                if pm3_median is not None: _edge_ui(pm3_median, pm3_floor, pm3_ceiling, 2.5, "n_3pm")
+                if pm3_median is not None: _edge_ui(pm3_median, pm3_floor, pm3_ceiling, 2.5, "n_3pm",
+                    poisson_bundle=poisson_models.get('threepm'), features=ff)
                 else: st.info("Train 3PM model: `python3 predict_team.py --stat threepm --gender N`")
 
 # ─────────────────────────────────────────────────────────────

@@ -21,10 +21,11 @@ from fetch_prizepicks_lines import (
     load_cookie, fetch_projections, parse_lines,
     load_model_bundle, load_db_data, _build_name_index,
     _resolve_player_name, predict_stat, LEAGUE_IDS, STAT_MAP,
-    COOKIE_FILE, load_current_rosters, _normalize_name,
+    COOKIE_FILE, load_current_rosters, _normalize_name, SPORT_GENDER,
 )
 from features_core import get_live_features
-from injury_feed import get_injury_map, RISKY_STATUSES, CAUTION_STATUSES
+from injury_feed import get_injury_map, RISKY_STATUSES
+from poisson_utils import load_poisson_bundle as _load_poisson_bundle, predict_mu_sigma, pick_ev, CAUTION_STATUSES
 
 st.set_page_config(
     page_title="FMR PLYR | Slate Optimizer",
@@ -80,6 +81,8 @@ def _fetch_and_score(sport: str) -> pd.DataFrame:
 
     df_full  = load_db_data(sport)
     bundles  = {s: load_model_bundle(sport, s) for s in set(STAT_MAP.values()) - {None}}
+    gender_code = SPORT_GENDER.get(sport, "n")
+    poisson_bundles = {s: _load_poisson_bundle(gender_code, s) for s in set(STAT_MAP.values()) - {None}}
     name_idx = _build_name_index(df_full) if not df_full.empty else {}
     roster   = load_current_rosters(sport)
     inj_map  = get_injury_map(sport)
@@ -95,7 +98,7 @@ def _fetch_and_score(sport: str) -> pd.DataFrame:
         team    = row.get("team", "")
         opp     = row.get("opponent", "")
 
-        floor = median = ceiling = edge = None
+        floor = median = ceiling = edge = p_ev = p_hit = None
 
         if not df_full.empty and stat in bundles:
             db_name    = _resolve_player_name(player, name_idx)
@@ -117,12 +120,24 @@ def _fetch_and_score(sport: str) -> pd.DataFrame:
                 if median is not None and line is not None:
                     edge = round(median - line, 2)
 
+                # EV via Normal(mu, sqrt(phi*mu)) — corrects for overdispersion
+                p_bun = poisson_bundles.get(stat)
+                if p_bun is not None and line is not None:
+                    mu, sigma = predict_mu_sigma(p_bun, feats)
+                    if mu is not None:
+                        po, pu, ev_val = pick_ev(mu, line, sigma)
+                        p_ev  = ev_val
+                        p_hit = po if (edge is None or edge >= 0) else pu
+
         inj_info   = inj_map.get(_normalize_name(player))
         inj_status = inj_info["status"] if inj_info else ""
         inj_detail = inj_info["detail"] if inj_info else ""
 
+        # Determine direction from EV (more accurate than sign of edge alone)
         direction = ""
-        if edge is not None:
+        if p_ev is not None and p_hit is not None:
+            direction = "OVER" if (edge is None or edge >= 0) else "UNDER"
+        elif edge is not None:
             if edge > 0:  direction = "OVER"
             elif edge < 0: direction = "UNDER"
 
@@ -141,6 +156,8 @@ def _fetch_and_score(sport: str) -> pd.DataFrame:
             "ceiling":   ceiling,
             "edge":      edge,
             "abs_edge":  abs(edge) if edge is not None else None,
+            "p_hit":     round(p_hit, 3) if p_hit is not None else None,
+            "ev":        round(p_ev,  3) if p_ev  is not None else None,
             "direction": direction,
             "inj_status": inj_status,
             "inj_detail": inj_detail,
@@ -170,7 +187,9 @@ if scored is None or scored.empty:
     st.stop()
 
 # ── Filter pool ───────────────────────────────────────────────────────────────
+# Use EV as primary filter when available; fall back to edge for unscored picks
 pool = scored[scored["edge"].notna()].copy()
+_has_ev = pool["ev"].notna().any() if "ev" in pool.columns else False
 
 if exclude_injured:
     risky = pool["inj_status"].str.lower().isin(RISKY_STATUSES)
@@ -187,6 +206,10 @@ elif "Goblin" in entry_type:
 
 pool = pool[pool["abs_edge"] >= min_edge].copy()
 
+# Add EV signal column for display
+if "ev" in pool.columns:
+    pool["ev_pct"] = pool["ev"].apply(lambda x: f"{x:+.1%}" if pd.notna(x) else "—")
+
 if pool.empty:
     st.warning(
         f"No picks meet the filter (min edge {min_edge}, entry type: {entry_type}). "
@@ -195,8 +218,9 @@ if pool.empty:
     st.stop()
 
 # ── Combination search ─────────────────────────────────────────────────────────
-# Pre-filter to top 30 by edge to keep C(n,k) manageable
-top_pool = pool.nlargest(30, "abs_edge").reset_index(drop=True)
+# Pre-filter to top 30 — rank by EV when available, else abs_edge
+_rank_col = "ev" if (_has_ev and "ev" in pool.columns) else "abs_edge"
+top_pool = pool.nlargest(30, _rank_col).reset_index(drop=True)
 
 st.subheader(f"🏆 Best {n_legs}-Leg Slates")
 st.caption(
@@ -214,24 +238,30 @@ def _find_best_combos(
     best    = []
 
     indices = list(pool_df.index)
+    # Rank by total EV when available; fall back to abs_edge
+    _use_ev = "ev" in pool_df.columns and pool_df["ev"].notna().any()
+    _score_col = "ev" if _use_ev else "abs_edge"
+
     for combo in itertools.combinations(indices, n_legs):
         legs = pool_df.loc[list(combo)]
         # Respect same-game cap: count occurrences of each game_key
         game_counts = legs["game_key"].value_counts()
         if game_counts.max() > max_same_game:
             continue
-        total_edge = float(legs["abs_edge"].sum())
-        best.append((total_edge, list(combo)))
+        total_score = float(legs[_score_col].sum())
+        best.append((total_score, list(combo)))
 
     best.sort(reverse=True, key=lambda x: x[0])
     results = []
-    for rank, (total_edge, combo_idx) in enumerate(best[:top_k], 1):
+    for rank, (total_score, combo_idx) in enumerate(best[:top_k], 1):
         legs = pool_df.loc[combo_idx]
+        score_label = "Total EV" if _use_ev else "Total Edge"
         results.append({
             "Rank":        rank,
-            "Total Edge":  round(total_edge, 2),
+            score_label:   round(total_score, 3),
             "Legs":        " | ".join(
-                f"{r['player']} {r['direction']} {r['line']} {r['stat']} (edge {r['edge']:+.1f})"
+                f"{r['player']} {r['direction']} {r['line']} {r['stat']}"
+                + (f" EV={r['ev']:+.3f}" if _use_ev and pd.notna(r.get('ev')) else f" edge {r['edge']:+.1f}")
                 for _, r in legs.iterrows()
             ),
             "Games":       ", ".join(sorted({f"{r['team']} vs {r['opponent']}" for _, r in legs.iterrows()})),
@@ -268,15 +298,19 @@ if show_all:
         lambda r: f"{'🏥' if r['inj_status'].lower() in RISKY_STATUSES else '⚠️'} {r['inj_status']}"
         if r["inj_status"] else "", axis=1
     )
+    _display_sort = "EV" if (_has_ev and "ev" in display.columns) else "abs_edge"
     display = display.rename(columns={
         "player": "Player", "team": "Team", "opponent": "Opp",
         "stat": "Stat", "odds_type": "Type",
         "line": "Line", "floor": "Floor", "median": "Median", "ceiling": "Ceiling",
-        "edge": "Edge", "direction": "Signal", "game": "Game",
-    }).sort_values("abs_edge", ascending=False)
+        "edge": "Edge", "p_hit": "P(hit)", "ev": "EV",
+        "direction": "Signal", "game": "Game",
+    })
+    _display_sort_final = "EV" if _display_sort == "EV" else ("abs_edge" if "abs_edge" in display.columns else "Edge")
+    display = display.sort_values(_display_sort_final, ascending=False, na_position="last")
 
     display_cols = ["Player", "Injury", "Team", "Opp", "Stat", "Type",
-                    "Line", "Floor", "Median", "Ceiling", "Edge", "Signal", "Game"]
+                    "Line", "Floor", "Median", "Ceiling", "Edge", "P(hit)", "EV", "Signal", "Game"]
     display_cols = [c for c in display_cols if c in display.columns]
 
     def _color_edge(val):
@@ -288,16 +322,26 @@ if show_all:
         except Exception:
             return ""
 
-    st.dataframe(
-        display[display_cols].style.map(_color_edge, subset=["Edge"]),
-        use_container_width=True,
-        hide_index=True,
-    )
+    def _color_ev(val):
+        try:
+            v = float(val)
+            if v >= 0.10:  return "color: #4ade80; font-weight: bold"
+            if v >= 0.04:  return "color: #fbbf24"
+            if v > 0:      return "color: #9ca3af"
+            return "color: #ef4444"
+        except Exception:
+            return ""
+
+    _style = display[display_cols].style.map(_color_edge, subset=["Edge"])
+    if "EV" in display_cols and "EV" in display.columns:
+        _style = _style.map(_color_ev, subset=["EV"])
+
+    st.dataframe(_style, use_container_width=True, hide_index=True)
 
     # Summary stats
     overs  = (display["Signal"] == "OVER").sum()
     unders = (display["Signal"] == "UNDER").sum()
-    avg_e  = display["abs_edge"].mean()
+    avg_e  = display["Edge"].abs().mean() if "Edge" in display.columns else 0.0
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Picks in pool", len(display))
     c2.metric("OVER signals",  overs)

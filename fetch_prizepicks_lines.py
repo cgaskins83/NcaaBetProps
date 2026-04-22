@@ -41,6 +41,7 @@ from config import DB_NAME
 from grade import save_prediction
 from features_core import get_live_features
 from injury_feed import get_injury_map, injury_badge, RISKY_STATUSES
+from poisson_utils import load_poisson_bundle as _load_poisson_bundle, predict_mu_sigma, pick_ev
 
 # ── PrizePicks league IDs ─────────────────────────────────────────────────────
 LEAGUE_IDS = {
@@ -65,8 +66,9 @@ STAT_MAP = {
 }
 
 # ── Model file prefixes per sport ─────────────────────────────────────────────
-MODEL_PREFIX = {"NBA": "fmr_plyr_n", "WNBA": "fmr_plyr_b"}
-STAT_SUFFIX  = {
+MODEL_PREFIX  = {"NBA": "fmr_plyr_n", "WNBA": "fmr_plyr_b"}
+SPORT_GENDER  = {"NBA": "n", "WNBA": "b"}
+STAT_SUFFIX   = {
     "points": "", "rebounds": "_reb", "assists": "_ast",
     "steals": "_stl", "blocks": "_blk", "threepm": "_3pm",
 }
@@ -352,11 +354,17 @@ def main():
         print(f"Warning: could not load DB ({e}) — predictions unavailable")
         df_full = pd.DataFrame()
 
-    # Pre-load model bundles
+    # Pre-load quantile model bundles
     bundles = {}
     for stat in set(STAT_MAP.values()) - {None}:
         bfl, bmd, bce = load_model_bundle(sport, stat)
         bundles[stat] = (bfl, bmd, bce)
+
+    # Pre-load Poisson model bundles (for exact P(hit) and pick'em EV)
+    gender_code = SPORT_GENDER.get(sport, "n")
+    poisson_bundles = {}
+    for stat in set(STAT_MAP.values()) - {None}:
+        poisson_bundles[stat] = _load_poisson_bundle(gender_code, stat)
 
     # Build name index once for the full dataset
     name_index      = _build_name_index(df_full) if not df_full.empty else {}
@@ -376,7 +384,7 @@ def main():
         is_home = int(row.get("is_home", 1))
         pp_team = row.get("team", "")
 
-        floor = median = ceiling = edge = None
+        floor = median = ceiling = edge = p_hit = p_ev = None
 
         if not df_full.empty and stat in bundles:
             # Resolve PrizePicks name → DB name (handles Jr./II/III and accents)
@@ -417,6 +425,15 @@ def main():
 
                 if median is not None and line is not None:
                     edge = round(median - line, 2)
+
+                # EV via Normal(mu, sqrt(phi*mu)) — corrects for overdispersion
+                p_bun = poisson_bundles.get(stat)
+                if p_bun is not None and feats is not None and line is not None:
+                    mu, sigma = predict_mu_sigma(p_bun, feats)
+                    if mu is not None:
+                        po, pu, ev_val = pick_ev(mu, line, sigma)
+                        p_ev  = ev_val
+                        p_hit = po if (edge is None or edge >= 0) else pu
             else:
                 not_in_db.append(player)
 
@@ -441,6 +458,8 @@ def main():
             "Median":    median,
             "Ceiling":   ceiling,
             "Edge":      edge,
+            "P(hit)":    round(p_hit, 3) if p_hit is not None else None,
+            "EV":        round(p_ev,  3) if p_ev  is not None else None,
             "Signal":    signal,
             "GameDate":  row.get("game_date_et", ""),
             "Game":      row["game_time"],
@@ -467,6 +486,13 @@ def main():
         print(f"No lines with |edge| >= {args.min_edge}")
     else:
         print(out.drop(columns=["_stat", "Opponent", "_is_home"], errors="ignore").to_string(index=False))
+        if "EV" in out.columns and out["EV"].notna().any():
+            top_ev = out[out["EV"].notna()].nlargest(3, "EV")
+            if not top_ev.empty:
+                print("\n  🎯 Top EV picks:")
+                for _, r in top_ev.iterrows():
+                    side = "OVER" if (r["Edge"] is not None and r["Edge"] >= 0) else "UNDER"
+                    print(f"     {r['Player']} {r['Stat']} {side} {r['Line']} | P(hit)={r['P(hit)']:.1%} | EV={r['EV']:+.3f}")
         overs    = (out["Signal"] == "OVER ▲").sum()
         unders   = (out["Signal"] == "UNDER ▼").sum()
         no_edge  = out["Signal"].isin(["", None]).sum()
@@ -507,6 +533,7 @@ def main():
                 pred_median  = r["Median"],
                 pred_ceiling = r["Ceiling"],
                 game_date = r["GameDate"].replace("-", "/") if r["GameDate"] else None,
+                p_hit     = r["P(hit)"] if "P(hit)" in r.index and pd.notna(r["P(hit)"]) else None,
             )
             if pred_id:
                 saved += 1

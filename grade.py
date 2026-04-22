@@ -106,6 +106,8 @@ def ensure_table():
         existing = {row[1] for row in conn.execute("PRAGMA table_info(model_predictions)")}
         if 'is_playoff' not in existing:
             conn.execute("ALTER TABLE model_predictions ADD COLUMN is_playoff INTEGER DEFAULT 0")
+        if 'p_hit' not in existing:
+            conn.execute("ALTER TABLE model_predictions ADD COLUMN p_hit REAL")
     _table_ready = True
 
 
@@ -116,13 +118,16 @@ ensure_table()
 def save_prediction(sport: str, player: str, team: str, opponent: str,
                     stat: str, line: float,
                     pred_floor: float, pred_median: float, pred_ceiling: float,
-                    game_date: str = None):
+                    game_date: str = None, p_hit: float = None):
     """
     Log a model prediction. Call when user clicks "Track Prediction".
     Returns the pred_id so UI can confirm the save.
 
     is_playoff is set automatically based on game_date (or today when absent).
     April 19 – June 30 → is_playoff=1.
+
+    p_hit: Poisson/Tweedie P(hit) for the predicted direction — used for
+    probability calibration analysis in pages/4_Accuracy.py.
     """
     if pred_median is None:
         return None
@@ -138,8 +143,8 @@ def save_prediction(sport: str, player: str, team: str, opponent: str,
             INSERT INTO model_predictions
                 (pred_id, saved_at, sport, player, team, opponent,
                  game_date, stat, line, pred_floor, pred_median, pred_ceiling,
-                 edge, signal, result, is_playoff)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending',?)
+                 edge, signal, result, is_playoff, p_hit)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending',?,?)
         """, (
             pred_id,
             datetime.now().strftime('%Y-%m-%d %H:%M'),
@@ -148,6 +153,7 @@ def save_prediction(sport: str, player: str, team: str, opponent: str,
             stat, line, pred_floor, pred_median, pred_ceiling,
             edge, signal,
             playoff_fl,
+            round(p_hit, 4) if p_hit is not None else None,
         ))
     return pred_id
 
@@ -355,3 +361,65 @@ def load_predictions():
         return pd.read_sql_query(
             "SELECT * FROM model_predictions ORDER BY saved_at DESC", conn
         )
+
+
+def get_probability_calibration(sport: str = None, n_buckets: int = 10) -> "pd.DataFrame":
+    """
+    Returns a calibration DataFrame grouping graded predictions by P(hit) bucket.
+
+    Each row:
+      bucket_label   — e.g. "50–55%"
+      bucket_mid     — midpoint of the bucket (for plotting)
+      predicted_prob — mean P(hit) within the bucket
+      actual_rate    — empirical hit rate within the bucket
+      n              — sample count
+
+    Only includes graded rows with a non-null p_hit.
+    When sport is provided, filters to that sport.
+    Respects is_playoff context (today's date determines which window to use).
+    Returns empty DataFrame when fewer than 5 total graded rows have p_hit.
+    """
+    import pandas as pd
+    import numpy as np
+
+    current_playoff = is_playoff_game()
+    try:
+        with get_db_conn() as conn:
+            query = """
+                SELECT p_hit, result FROM model_predictions
+                WHERE result IN ('Over Hit','Under Hit','Over Miss','Under Miss')
+                  AND p_hit IS NOT NULL
+                  AND is_playoff = ?
+            """
+            params = [current_playoff]
+            if sport:
+                query += " AND sport = ?"
+                params.append(sport)
+            df = pd.read_sql_query(query, conn, params=params)
+    except Exception:
+        return pd.DataFrame()
+
+    if len(df) < 5:
+        return pd.DataFrame()
+
+    df["hit"] = df["result"].isin(["Over Hit", "Under Hit"]).astype(int)
+
+    # Bin into equal-width buckets from 0.5 to 1.0 (meaningful P(hit) range)
+    bins = np.linspace(0.50, 1.00, n_buckets + 1)
+    df["bucket"] = pd.cut(df["p_hit"], bins=bins, include_lowest=True)
+
+    cal = (
+        df.groupby("bucket", observed=True)
+        .agg(
+            predicted_prob=("p_hit", "mean"),
+            actual_rate=("hit", "mean"),
+            n=("hit", "count"),
+        )
+        .reset_index()
+    )
+    cal = cal[cal["n"] > 0].copy()
+    cal["bucket_mid"] = cal["bucket"].apply(lambda b: (b.left + b.right) / 2)
+    cal["bucket_label"] = cal["bucket"].apply(
+        lambda b: f"{b.left*100:.0f}–{b.right*100:.0f}%"
+    )
+    return cal[["bucket_label", "bucket_mid", "predicted_prob", "actual_rate", "n"]]

@@ -4,7 +4,7 @@ import numpy as np
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from grade import load_predictions as _load_predictions, grade_pending_predictions, is_playoff_game, get_coverage_stats
+from grade import load_predictions as _load_predictions, grade_pending_predictions, is_playoff_game, get_coverage_stats, get_probability_calibration
 
 @st.cache_data(ttl=300)   # re-reads DB at most every 5 minutes
 def load_predictions():
@@ -176,6 +176,87 @@ if total_graded >= 5:
         cal.style.map(_color_hitrate, subset=['Hit Rate']),
         use_container_width=True, hide_index=True
     )
+    st.divider()
+
+# ── Probability calibration — predicted P(hit) vs actual hit rate ──────────
+if total_graded >= 10 and 'p_hit' in df.columns and df['p_hit'].notna().sum() >= 10:
+    st.subheader("🎯 Probability Calibration — Predicted vs Actual")
+    st.caption(
+        "Does P(hit)=60% actually hit 60% of the time? "
+        "A well-calibrated model tracks the diagonal. "
+        "Bars above the line = model underconfident; below = overconfident."
+    )
+
+    _sport_for_cal = sport_sel if sport_sel != "All" else None
+    cal_df = get_probability_calibration(sport=_sport_for_cal)
+
+    if not cal_df.empty and len(cal_df) >= 2:
+        import altair as alt
+
+        # Diagonal reference line
+        _diag = pd.DataFrame({"x": [0.50, 1.00], "y": [0.50, 1.00]})
+
+        line_chart = (
+            alt.Chart(_diag)
+            .mark_line(strokeDash=[4, 4], color="#6b7280", strokeWidth=1)
+            .encode(x=alt.X("x:Q"), y=alt.Y("y:Q"))
+        )
+
+        bar_chart = (
+            alt.Chart(cal_df)
+            .mark_bar(opacity=0.7)
+            .encode(
+                x=alt.X("bucket_label:N", sort=None,
+                         axis=alt.Axis(title="Predicted P(hit) bucket", labelAngle=-30)),
+                y=alt.Y("actual_rate:Q",
+                         scale=alt.Scale(domain=[0, 1]),
+                         axis=alt.Axis(title="Actual hit rate", format=".0%")),
+                color=alt.condition(
+                    alt.datum.actual_rate >= alt.datum.predicted_prob,
+                    alt.value("#4ade80"), alt.value("#f87171")
+                ),
+                tooltip=[
+                    alt.Tooltip("bucket_label:N",  title="Bucket"),
+                    alt.Tooltip("predicted_prob:Q", title="Predicted P(hit)", format=".1%"),
+                    alt.Tooltip("actual_rate:Q",    title="Actual hit rate",  format=".1%"),
+                    alt.Tooltip("n:Q",              title="Samples"),
+                ],
+            )
+        )
+
+        predicted_line = (
+            alt.Chart(cal_df)
+            .mark_rule(color="#60a5fa", strokeWidth=1.5, strokeDash=[2, 2])
+            .encode(
+                x=alt.X("bucket_label:N", sort=None),
+                y=alt.Y("predicted_prob:Q"),
+                tooltip=[alt.Tooltip("predicted_prob:Q", title="Predicted", format=".1%")],
+            )
+        )
+
+        st.altair_chart(
+            (bar_chart + predicted_line).properties(height=300),
+            use_container_width=True,
+        )
+
+        # Summary table
+        cal_display = cal_df[["bucket_label", "predicted_prob", "actual_rate", "n"]].copy()
+        cal_display["predicted_prob"] = cal_display["predicted_prob"].apply(lambda x: f"{x:.1%}")
+        cal_display["actual_rate"]    = cal_display["actual_rate"].apply(lambda x: f"{x:.1%}")
+        cal_display = cal_display.rename(columns={
+            "bucket_label":   "P(hit) Bucket",
+            "predicted_prob": "Predicted",
+            "actual_rate":    "Actual",
+            "n":              "Samples",
+        })
+        st.dataframe(cal_display, use_container_width=True, hide_index=True)
+    else:
+        st.info(
+            "Not enough data for probability calibration yet — need graded predictions "
+            "with P(hit) values. These populate automatically when using `--track` after "
+            "retraining with Tweedie models."
+        )
+
     st.divider()
 
 # ── Hit rate by sport ──────────────────────────────────────────────────────

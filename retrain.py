@@ -27,9 +27,8 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 import joblib
-from sklearn.ensemble import GradientBoostingRegressor
+import lightgbm as lgb
 from sklearn.metrics import mean_absolute_error
-from sklearn.model_selection import RandomizedSearchCV, TimeSeriesSplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from predict_team import load_and_prep_data, engineer_features, STAT_FEATURE_MAP, STAT_FILE_SUFFIX
@@ -84,23 +83,17 @@ def retrain_stat(df_features: pd.DataFrame, gender: str, stat: str) -> dict:
     y_train    = y.iloc[:split_idx]
     y_test     = y.iloc[split_idx:]
 
-    tscv = TimeSeriesSplit(n_splits=5)
-
-    # Tune median model, use best params for all three quantiles
-    search = RandomizedSearchCV(
-        GradientBoostingRegressor(loss="quantile", alpha=0.50),
-        {
-            "n_estimators":  [100, 150, 200],
-            "learning_rate": [0.05, 0.1, 0.15],
-            "max_depth":     [2, 3, 4],
-        },
-        n_iter=10, cv=tscv, scoring="neg_mean_absolute_error", random_state=42,
+    _base = dict(
+        n_estimators=1000, learning_rate=0.05, num_leaves=31,
+        min_child_samples=20, subsample=0.8, colsample_bytree=0.8,
+        random_state=42, n_jobs=-1, verbose=-1,
     )
-    search.fit(X_train, y_train)
-    best_params = search.best_params_
+    _cb = [lgb.early_stopping(50, verbose=False), lgb.log_evaluation(-1)]
 
-    challenger_preds = search.best_estimator_.predict(X_test)
-    challenger_mae   = float(mean_absolute_error(y_test, challenger_preds))
+    challenger = lgb.LGBMRegressor(objective="quantile", alpha=0.50, **_base)
+    challenger.fit(X_train, y_train, eval_set=[(X_test, y_test)], callbacks=_cb)
+    best_n         = challenger.best_iteration_ or 500
+    challenger_mae = float(mean_absolute_error(y_test, challenger.predict(X_test)))
 
     champion_path = _model_path(gender, stat, "median")
     champion_mae  = _champion_mae(champion_path, X_test, y_test)
@@ -129,11 +122,23 @@ def retrain_stat(df_features: pd.DataFrame, gender: str, stat: str) -> dict:
             if os.path.exists(cp):
                 shutil.copy2(cp, cp.replace(".joblib", "_prev.joblib"))
 
-        # Train all three quantiles on full dataset
+        # Train all three quantiles on full dataset with best_n trees
+        _params = {**_base, "n_estimators": best_n}
         for alpha, q_label in [(0.15, "floor"), (0.50, "median"), (0.85, "ceiling")]:
-            m = GradientBoostingRegressor(loss="quantile", alpha=alpha, **best_params)
+            m = lgb.LGBMRegressor(objective="quantile", alpha=alpha, **_params)
             m.fit(X, y)
             joblib.dump({"model": m, "features": feature_cols}, _model_path(gender, stat, q_label))
+
+        # Tweedie model — estimate overdispersion phi so callers use Normal CDF
+        y_pos = y.clip(lower=0.01)
+        m_tw  = lgb.LGBMRegressor(objective="tweedie", tweedie_variance_power=1.5, **_params)
+        m_tw.fit(X, y_pos)
+        mu_train = m_tw.predict(X)
+        phi      = max(float(np.var(y_pos.values - mu_train) / max(float(np.mean(mu_train)), 0.1)), 1.0)
+        poisson_path = _model_path(gender, stat, "poisson")
+        if os.path.exists(poisson_path):
+            shutil.copy2(poisson_path, poisson_path.replace(".joblib", "_prev.joblib"))
+        joblib.dump({"model": m_tw, "features": feature_cols, "phi": phi}, poisson_path)
 
     return {
         "stat":           stat,

@@ -2,8 +2,7 @@
 import sqlite3
 import pandas as pd
 import numpy as np
-from sklearn.ensemble import GradientBoostingRegressor
-from sklearn.model_selection import cross_val_score, RandomizedSearchCV
+import lightgbm as lgb
 import joblib
 import warnings
 from tournament_utils import get_tournament_game_flag
@@ -372,12 +371,16 @@ STAT_FILE_SUFFIX = {
 
 
 def train_and_evaluate_models(df_features, stat: str = 'points'):
-    """Tunes hyperparameters and trains Floor/Median/Ceiling quantile models for `stat`.
+    """Trains Floor/Median/Ceiling quantile models + Tweedie expected-count model for `stat`.
 
-    stat: 'points' | 'rebounds' | 'assists'
-    Each stat gets its own feature set (STAT_FEATURE_MAP) and file suffix.
+    Uses LightGBM with early stopping — faster, stronger regularization, and better
+    accuracy than sklearn's GradientBoostingRegressor.
+
+    The Tweedie model (power=1.5) handles overdispersed count data correctly:
+    basketball stats have Var >> mean (e.g. a 20-pt player has σ≈7, not σ≈4.5 as
+    Poisson assumes). The estimated overdispersion factor phi is stored in the bundle
+    so callers use Normal(mu, sqrt(phi*mu)) for P(X > line) instead of Poisson CDF.
     """
-    from sklearn.model_selection import TimeSeriesSplit
     from sklearn.metrics import mean_absolute_error
 
     target_col   = f'{stat}_target'
@@ -391,45 +394,49 @@ def train_and_evaluate_models(df_features, stat: str = 'points'):
     X = df_stat[feature_cols]
     y = df_stat[target_col]
 
-    print(f"\n🏋️ Training [{stat.upper()}] model — {len(df_stat):,} rows, {len(feature_cols)} features")
+    print(f"\n🏋️ Training [{stat.upper()}] — {len(df_stat):,} rows, {len(feature_cols)} features")
 
     split_idx = int(len(df_stat) * 0.8)
     X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
     y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
 
-    tscv = TimeSeriesSplit(n_splits=5)
-
-    base_model = GradientBoostingRegressor(loss='quantile', alpha=0.50)
-    param_grid = {
-        'n_estimators':  [100, 150, 200],
-        'learning_rate': [0.05, 0.1, 0.15],
-        'max_depth':     [2, 3, 4]
-    }
-
-    search = RandomizedSearchCV(
-        base_model, param_grid, n_iter=10, cv=tscv,
-        scoring='neg_mean_absolute_error', random_state=42
+    _base = dict(
+        n_estimators=1000, learning_rate=0.05, num_leaves=31,
+        min_child_samples=20, subsample=0.8, colsample_bytree=0.8,
+        random_state=42, n_jobs=-1, verbose=-1,
     )
-    search.fit(X_train, y_train)
+    _cb = [lgb.early_stopping(50, verbose=False), lgb.log_evaluation(-1)]
 
-    best_params = search.best_params_
-    test_mae    = mean_absolute_error(y_test, search.best_estimator_.predict(X_test))
-    print(f"✅ Best params: {best_params}")
-    print(f"📊 CV MAE: {-search.best_score_:.2f}  |  Test MAE: {test_mae:.2f}")
+    # Use early stopping on the median model to find optimal n_estimators
+    tuner = lgb.LGBMRegressor(objective='quantile', alpha=0.50, **_base)
+    tuner.fit(X_train, y_train, eval_set=[(X_test, y_test)], callbacks=_cb)
+    best_n   = tuner.best_iteration_ or 500
+    test_mae = mean_absolute_error(y_test, tuner.predict(X_test))
+    print(f"  best_iter={best_n}  |  Test MAE={test_mae:.3f}")
 
-    model_low  = GradientBoostingRegressor(loss='quantile', alpha=0.15, **best_params).fit(X, y)
-    model_mid  = GradientBoostingRegressor(loss='quantile', alpha=0.50, **best_params).fit(X, y)
-    model_high = GradientBoostingRegressor(loss='quantile', alpha=0.85, **best_params).fit(X, y)
+    # Train all three quantiles on full dataset with best_n trees
+    _params = {**_base, 'n_estimators': best_n}
+    model_low  = lgb.LGBMRegressor(objective='quantile', alpha=0.15, **_params).fit(X, y)
+    model_mid  = lgb.LGBMRegressor(objective='quantile', alpha=0.50, **_params).fit(X, y)
+    model_high = lgb.LGBMRegressor(objective='quantile', alpha=0.85, **_params).fit(X, y)
 
-    bundle_low  = {'model': model_low,  'features': feature_cols}
-    bundle_mid  = {'model': model_mid,  'features': feature_cols}
-    bundle_high = {'model': model_high, 'features': feature_cols}
+    # Tweedie model: power=1.5 sits between Poisson and Gamma, handles overdispersion.
+    # Estimate phi = Var(residuals)/mean(mu) — the overdispersion multiplier.
+    # Downstream: sigma(x) = sqrt(phi * mu(x)), P(X>line) via Normal CDF.
+    y_pos    = y.clip(lower=0.01)
+    model_tw = lgb.LGBMRegressor(objective='tweedie', tweedie_variance_power=1.5, **_params)
+    model_tw.fit(X, y_pos)
+    mu_train = model_tw.predict(X)
+    phi = float(np.var(y_pos.values - mu_train) / max(float(np.mean(mu_train)), 0.1))
+    phi = max(phi, 1.0)   # overdispersion ≥ 1 by definition
+    print(f"  phi={phi:.2f}  (overdispersion; Poisson would be 1.0)")
 
     g      = getattr(train_and_evaluate_models, '_gender', 'W').lower()
     suffix = STAT_FILE_SUFFIX[stat]
-    joblib.dump(bundle_low,  f'fmr_plyr_{g}{suffix}_floor_model.joblib')
-    joblib.dump(bundle_mid,  f'fmr_plyr_{g}{suffix}_median_model.joblib')
-    joblib.dump(bundle_high, f'fmr_plyr_{g}{suffix}_ceiling_model.joblib')
+    joblib.dump({'model': model_low,  'features': feature_cols},             f'fmr_plyr_{g}{suffix}_floor_model.joblib')
+    joblib.dump({'model': model_mid,  'features': feature_cols},             f'fmr_plyr_{g}{suffix}_median_model.joblib')
+    joblib.dump({'model': model_high, 'features': feature_cols},             f'fmr_plyr_{g}{suffix}_ceiling_model.joblib')
+    joblib.dump({'model': model_tw,   'features': feature_cols, 'phi': phi}, f'fmr_plyr_{g}{suffix}_poisson_model.joblib')
 
     print(f"💾 [{stat.upper()}] models saved — prefix: fmr_plyr_{g}{suffix}_*.joblib")
 

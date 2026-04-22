@@ -34,6 +34,14 @@ with col4:
     st.page_link("pages/4_Accuracy.py", label="Model Accuracy", icon="📊")
     st.caption("Calibration dashboard — hit rate by edge size, sport, and stat type")
 
+col5, col6, _, _ = st.columns(4)
+with col5:
+    st.page_link("pages/8_Live_Board.py", label="Live Edge Board", icon="⚡")
+    st.caption("One-click NBA / WNBA PrizePicks edge list — tiered by Poisson EV")
+with col6:
+    st.page_link("pages/6_Optimizer.py", label="Slate Optimizer", icon="🎯")
+    st.caption("Best N-leg combinations from today's PrizePicks slate")
+
 
 st.divider()
 
