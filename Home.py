@@ -36,6 +36,76 @@ with col4:
 
 st.divider()
 
+# --- Pick'em Platform Setup ---
+st.subheader("Pick'em Platform Setup")
+st.caption(
+    "Store credentials once — tokens are auto-refreshed daily by the update cron. "
+    "Credentials are saved locally only, never sent anywhere except each platform's own login API."
+)
+
+from token_manager import (
+    _load_creds, set_credentials, refresh, token_age_hours,
+    PP_COOKIE_FILE, UD_TOKEN_FILE, DB_TOKEN_FILE,
+    _refresh_prizepicks, _refresh_underdog, _refresh_dabble,
+)
+
+creds = _load_creds()
+
+_PLATFORMS = [
+    ("PrizePicks", "prizepicks", PP_COOKIE_FILE),
+    ("Underdog Fantasy", "underdog", UD_TOKEN_FILE),
+    ("Dabble", "dabble", DB_TOKEN_FILE),
+]
+
+pc1, pc2, pc3 = st.columns(3)
+for col, (label, key, token_file) in zip([pc1, pc2, pc3], _PLATFORMS):
+    with col:
+        has_creds = key in creds
+        age       = token_age_hours(key)
+        age_str   = f"{age:.0f}h old" if age is not None else "missing"
+        status    = ("⚠️ stale" if age and age > 22 else "✅ fresh") if age is not None else "❌ no token"
+
+        st.markdown(f"**{label}**")
+        st.caption(f"Credentials: {'✅ stored' if has_creds else '❌ not set'}  |  Token: {status} ({age_str})")
+
+        with st.expander("Set / update credentials"):
+            email = st.text_input("Email", key=f"{key}_email", placeholder="you@email.com")
+            pw    = st.text_input("Password", key=f"{key}_pw", type="password")
+            if st.button(f"Save & refresh {label}", key=f"{key}_save"):
+                if email and pw:
+                    fn = {"prizepicks": _refresh_prizepicks,
+                          "underdog":   _refresh_underdog,
+                          "dabble":     _refresh_dabble}[key]
+                    # Save creds then immediately try a refresh
+                    import json
+                    all_creds = _load_creds()
+                    all_creds[key] = {"email": email, "password": pw}
+                    from token_manager import CREDS_FILE
+                    CREDS_FILE.write_text(json.dumps(all_creds, indent=2))
+                    CREDS_FILE.chmod(0o600)
+                    ok = fn(email, pw)
+                    if ok:
+                        st.success(f"✅ {label} token refreshed successfully.")
+                    else:
+                        st.error(
+                            f"Login failed. Check email/password.\n\n"
+                            f"If {label} uses Google/Apple sign-in, use the manual token flow instead:"
+                        )
+                        st.code(f"python3 fetch_{'prizepicks_lines' if key == 'prizepicks' else key + '_lines'}.py --set-{'cookie' if key == 'prizepicks' else 'token'}")
+                else:
+                    st.warning("Enter both email and password.")
+
+        if has_creds and age is not None and age > 22:
+            if st.button(f"Refresh {label} token now", key=f"{key}_refresh"):
+                ok = refresh(key)
+                if ok:
+                    st.success(f"✅ {label} token refreshed.")
+                    st.rerun()
+                else:
+                    st.error("Refresh failed — try re-entering credentials above.")
+
+st.divider()
+
 # --- DB status ---
 st.subheader("Database Status")
 try:
