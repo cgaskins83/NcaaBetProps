@@ -18,10 +18,7 @@ pip-delete-this-directory.txt
 
 # --- SENSITIVE INFO ---
 .env
-.credentials.json
 .prizepicks_cookie
-.underdog_token
-.dabble_token
 
 # --- SYSTEM & EDITORS ---
 .DS_Store
