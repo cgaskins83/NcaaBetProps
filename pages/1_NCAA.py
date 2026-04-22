@@ -15,7 +15,7 @@ from tournament_utils import (
     get_tournament_context_message, get_team_conference
 )
 
-st.set_page_config(page_title="FMR PLYR | NCAA Edge Engine", page_icon="🎯", layout="wide")
+st.set_page_config(page_title="FMR PLYR | NCAA Women", page_icon="🎯", layout="wide")
 
 # Get the absolute path to the main folder so the database never gets lost
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -290,17 +290,10 @@ def get_live_features(p_data, opponent_name, df_full, manual_mins=None, gender='
 # ==========================================
 # 4. FRONT-END UI
 # ==========================================
-st.title("🎯 FMR PLYR: NCAA Edge Engine")
-st.markdown("Quantile Boosting & Net Rating Architecture — Womens & Mens.")
+st.title("🎯 FMR PLYR: NCAA Women's Edge Engine")
+st.markdown("Quantile Boosting & Net Rating Architecture — NCAA Women's Basketball.")
 
-# ── Gender selector (top level — affects all data and models) ──────────────
-_sport_col, _ = st.columns([1, 3])
-with _sport_col:
-    selected_gender = st.radio(
-        "Sport", ["🏀 NCAA Women", "🏀 NCAA Men"],
-        horizontal=True, key="sport_gender"
-    )
-_gender = "W" if "Women" in selected_gender else "M"
+_gender = "W"
 
 # Load data filtered to selected gender
 df = load_db_data(gender=_gender)

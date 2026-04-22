@@ -8,7 +8,7 @@ import os
 import uuid
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from grade import save_prediction, get_calibration_bias
+from grade import save_prediction, get_calibration_bias, get_hit_rate_by_edge
 from features_core import get_live_features, get_opponent_defense_vs_position
 
 st.set_page_config(page_title="FMR PLYR | NBA Edge Engine", page_icon="🏀", layout="wide")
@@ -613,40 +613,82 @@ with master_tab1:
                     elif edge_sb < -1.5: st.success(f"🧊 +EV UNDER: AI projects {abs(edge_sb):.1f} BELOW line.")
                     else:                st.warning("⚠️ NO EDGE: Projection is too close to the line.")
 
-                    # ── Feature 2: Kelly Fraction / Bet Sizing ──────────────────
-                    st.markdown("##### 💰 Bet Sizing — Kelly Criterion")
+                    # ── Feature 2: Bet Sizing ────────────────────────────────────
+                    st.markdown("##### 💰 Bet Sizing")
                     kc1, kc2 = st.columns(2)
                     with kc1:
                         bankroll = st.number_input(
                             "Bankroll ($)", min_value=0.0, value=1000.0, step=50.0,
                             key=f"bankroll_{key}"
                         )
-                    # Convert American odds to decimal, compute Kelly
+
+                    # Determine the stat being priced — infer from the key suffix
+                    _stat_from_key = key.split("_")[-1]  # e.g. "n_pts" → "pts"
+                    _stat_name_map = {"pts": "points", "reb": "rebounds", "ast": "assists",
+                                      "stl": "steals",  "blk": "blocks",  "3pm": "threepm"}
+                    _stat_for_kelly = _stat_name_map.get(_stat_from_key, "points")
+
+                    # Try calibrated p_win from actual graded hit rate at this edge bucket.
+                    # Falls back to tiered unit sizing when < 20 samples exist.
+                    _calibrated_p, _n_samples = get_hit_rate_by_edge(
+                        _stat_for_kelly, "NBA", abs(edge_sb)
+                    )
+
+                    # Convert American odds to decimal
                     if sb_odds < 0:
                         decimal_odds = 1 + (100 / abs(sb_odds))
                     else:
                         decimal_odds = 1 + (sb_odds / 100)
                     b = decimal_odds - 1  # net profit per $1 staked
-                    spread_val = max(ce - fl, 0.1) if (ce is not None and fl is not None) else 5.0
-                    raw_p = edge_sb / (spread_val * 1.5)
-                    p_win = max(0.45, min(0.85, 0.5 + raw_p))
-                    kelly_full = (p_win * (b + 1) - 1) / b if b > 0 else 0.0
-                    kelly_full = max(0.0, kelly_full)
-                    kelly_half = kelly_full / 2
-                    full_dollar  = bankroll * kelly_full
-                    half_dollar  = bankroll * kelly_half
-                    with kc2:
-                        st.metric("Full Kelly %", f"{kelly_full * 100:.1f}%")
-                    kd1, kd2 = st.columns(2)
-                    kd1.metric("Half Kelly % (Recommended)", f"{kelly_half * 100:.1f}%")
-                    kd2.metric("Half Kelly $ Bet", f"${half_dollar:.2f}")
-                    if kelly_half > 0:
-                        st.info(
-                            f"Bet **${half_dollar:.2f}** (half Kelly) of your ${bankroll:,.0f} bankroll. "
-                            f"Full Kelly would be ${full_dollar:.2f} — half is standard to reduce variance."
-                        )
+
+                    if _calibrated_p is not None:
+                        # ── Calibrated Kelly (real data) ─────────────────────────
+                        p_win = _calibrated_p
+                        kelly_full = (p_win * (b + 1) - 1) / b if b > 0 else 0.0
+                        kelly_full = max(0.0, kelly_full)
+                        kelly_half = kelly_full / 2
+                        half_dollar = bankroll * kelly_half
+                        with kc2:
+                            st.metric("Calibrated Win Prob", f"{p_win * 100:.1f}%",
+                                      help=f"Based on {_n_samples} graded predictions at this edge level")
+                        kd1, kd2 = st.columns(2)
+                        kd1.metric("Half Kelly % (Recommended)", f"{kelly_half * 100:.1f}%")
+                        kd2.metric("Half Kelly $ Bet", f"${half_dollar:.2f}")
+                        if kelly_half > 0:
+                            st.info(
+                                f"**Calibrated Kelly** (n={_n_samples} graded bets): "
+                                f"Bet **${half_dollar:.2f}** of your ${bankroll:,.0f} bankroll. "
+                                f"Win prob: {p_win*100:.1f}% | Half Kelly: {kelly_half*100:.1f}%"
+                            )
+                        else:
+                            st.warning("Kelly says: edge not large enough to justify a bet at this line/odds.")
                     else:
-                        st.warning("Kelly says: no edge large enough to justify a bet at this line/odds.")
+                        # ── Tiered unit sizing (insufficient calibration data) ─────
+                        ae = abs(edge_sb)
+                        if ae < 1.5:
+                            units, unit_label = 0, "PASS"
+                        elif ae < 3.0:
+                            units, unit_label = 1, "1 unit"
+                        elif ae < 5.0:
+                            units, unit_label = 2, "2 units"
+                        else:
+                            units, unit_label = 3, "3 units"
+
+                        unit_size = bankroll * 0.01  # 1% of bankroll per unit
+                        bet_dollar = units * unit_size
+                        with kc2:
+                            st.metric("Recommended Bet", unit_label)
+                        if units > 0:
+                            st.info(
+                                f"**Tiered sizing** ({_n_samples} graded bets — need 20+ for Kelly): "
+                                f"**{unit_label}** = ${bet_dollar:.2f} at 1% per unit of ${bankroll:,.0f}. "
+                                f"Track more predictions to unlock calibrated Kelly sizing."
+                            )
+                        else:
+                            st.warning(
+                                f"Edge too small to bet (|{edge_sb:+.1f}| < 1.5). "
+                                f"Need 20+ graded bets to unlock Kelly — currently {_n_samples}."
+                            )
 
                 with t_dfs:
                     d1, d2 = st.columns(2)

@@ -4,7 +4,7 @@ import numpy as np
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from grade import load_predictions as _load_predictions, grade_pending_predictions, is_playoff_game
+from grade import load_predictions as _load_predictions, grade_pending_predictions, is_playoff_game, get_coverage_stats
 
 @st.cache_data(ttl=300)   # re-reads DB at most every 5 minutes
 def load_predictions():
@@ -25,6 +25,36 @@ if st.button("🔄 Grade Pending Predictions Now", type="secondary"):
         st.info("No new results to grade yet — check back after tonight's games.")
 
 st.divider()
+
+# ── Coverage health check ──────────────────────────────────────────────────
+cov7  = get_coverage_stats(days=7)
+cov30 = get_coverage_stats(days=30)
+
+if cov7["total"] > 0 or cov30["total"] > 0:
+    st.subheader("🔍 Grading Coverage")
+    st.caption(
+        "Coverage = % of saved predictions that successfully graded. "
+        "Below 80% means name or date matching is failing silently."
+    )
+    cv1, cv2, cv3, cv4 = st.columns(4)
+    cv1.metric("Last 7 days — Saved",  cov7["total"])
+    cv2.metric("Last 7 days — Graded", cov7["graded"],
+               delta=f"{cov7['coverage_pct']}% coverage" if cov7["coverage_pct"] is not None else None)
+    cv3.metric("Last 30 days — Saved",  cov30["total"])
+    cv4.metric("Last 30 days — Graded", cov30["graded"],
+               delta=f"{cov30['coverage_pct']}% coverage" if cov30["coverage_pct"] is not None else None)
+
+    if cov7["coverage_pct"] is not None:
+        if cov7["coverage_pct"] < 80:
+            st.warning(
+                f"⚠️ Coverage is **{cov7['coverage_pct']}%** over the last 7 days "
+                f"({cov7['pending']} predictions still pending). "
+                "Check that player names in saved predictions match the database exactly, "
+                "and that games have been scraped after they ended."
+            )
+        else:
+            st.success(f"✅ Coverage is **{cov7['coverage_pct']}%** — grading pipeline is healthy.")
+    st.divider()
 
 # ── Load data ──────────────────────────────────────────────────────────────
 df = load_predictions()

@@ -8,11 +8,28 @@ Flow:
 """
 
 import sqlite3
+import unicodedata
 import uuid
 import os
 from datetime import datetime, date
 
 from config import DB_NAME as DB_PATH
+
+
+def _normalize_name(name: str) -> str:
+    """
+    Canonical form for fuzzy player-name matching.
+    Strips accents (Jokić→Jokic), lowercases, removes Jr./II/III suffixes.
+    Kept in sync with the identical function in fetch_prizepicks_lines.py.
+    """
+    name = "".join(
+        c for c in unicodedata.normalize("NFD", name)
+        if unicodedata.category(c) != "Mn"
+    )
+    for suffix in (" jr.", " jr", " ii", " iii", " iv"):
+        if name.lower().endswith(suffix):
+            name = name[: -len(suffix)]
+    return name.strip().lower()
 
 # NBA playoff window — April 19 through June 30 (inclusive) each year.
 # Predictions saved on any date in this range are flagged is_playoff=1.
@@ -140,6 +157,12 @@ def grade_pending_predictions():
     Called by update_today.py after each data fetch.
     Looks up actual stat values from player_logs and grades Pending predictions.
     Returns count of newly graded predictions.
+
+    Name matching: normalizes both sides (strips accents, suffixes) so
+    "Nikola Jokić" (PrizePicks) matches "Nikola Jokic" (DB).
+
+    Date matching: tries exact game_date first, then expands to a ±2 day
+    window to cover late scraping and timezone edge cases.
     """
     graded = 0
 
@@ -148,22 +171,52 @@ def grade_pending_predictions():
             "SELECT * FROM model_predictions WHERE result = 'Pending'"
         ).fetchall()
 
+        # Build a normalized-name → actual DB name index once for the whole batch
+        db_names = conn.execute(
+            "SELECT DISTINCT player_name FROM player_logs"
+        ).fetchall()
+        name_index: dict[str, str] = {
+            _normalize_name(r["player_name"]): r["player_name"]
+            for r in db_names
+        }
+
         for pred in pending:
             stat_col = STAT_COL_MAP.get(pred['stat'])
             if not stat_col:
                 continue
 
-            # Normalize both sides to ISO before comparing — DB stores slashes, predictions
-            # may store either format. replace('/','-') is safe on both.
+            # Resolve prediction player name → DB player name via normalization
+            db_name = name_index.get(_normalize_name(pred['player']), pred['player'])
+
+            # Normalize game_date to ISO format
+            game_date_iso = pred['game_date'].replace('/', '-') if pred['game_date'] else None
+            if not game_date_iso:
+                continue
+
+            # Try exact date first; if not found, expand to a ±2 day window.
+            # The ±2 day window handles late scraping and timezone edge cases
+            # without risking grabbing the wrong game (we still match opponent).
             row = conn.execute(f"""
-                SELECT {stat_col} as actual_val
+                SELECT {stat_col} as actual_val, replace(game_date, '/', '-') as gd
                 FROM player_logs
                 WHERE player_name = ?
-                  AND opponent     = ?
-                  AND replace(game_date, '/', '-') >= replace(?, '/', '-')
+                  AND opponent = ?
+                  AND replace(game_date, '/', '-') = ?
                 ORDER BY game_date ASC
                 LIMIT 1
-            """, (pred['player'], pred['opponent'], pred['game_date'])).fetchone()
+            """, (db_name, pred['opponent'], game_date_iso)).fetchone()
+
+            if row is None:
+                # Expand window: same opponent within 2 days after the saved date
+                row = conn.execute(f"""
+                    SELECT {stat_col} as actual_val, replace(game_date, '/', '-') as gd
+                    FROM player_logs
+                    WHERE player_name = ?
+                      AND opponent = ?
+                      AND replace(game_date, '/', '-') BETWEEN ? AND date(?, '+2 days')
+                    ORDER BY game_date ASC
+                    LIMIT 1
+                """, (db_name, pred['opponent'], game_date_iso, game_date_iso)).fetchone()
 
             if row is None:
                 continue
@@ -218,6 +271,81 @@ def get_calibration_bias(stat: str, sport: str = 'NBA') -> float:
         return round(float((df['pred_median'] - df['actual_val']).mean()), 3)
     except Exception:
         return 0.0
+
+
+def get_coverage_stats(days: int = 7) -> dict:
+    """
+    Returns prediction coverage for a rolling window.
+
+    Coverage = % of saved predictions that successfully graded.
+    Low coverage (< 80%) signals a systematic name-matching or date-matching failure.
+
+    Returns dict with keys: total, graded, pending, coverage_pct, window_days
+    """
+    import pandas as pd
+    try:
+        with get_db_conn() as conn:
+            df = pd.read_sql_query(f"""
+                SELECT result, saved_at FROM model_predictions
+                WHERE saved_at >= date('now', '-{days} days')
+            """, conn)
+        if df.empty:
+            return {"total": 0, "graded": 0, "pending": 0, "coverage_pct": None, "window_days": days}
+        total   = len(df)
+        graded  = df["result"].isin(["Over Hit", "Under Hit", "Over Miss", "Under Miss", "Push"]).sum()
+        pending = (df["result"] == "Pending").sum()
+        coverage_pct = round(graded / total * 100, 1) if total > 0 else None
+        return {
+            "total": int(total), "graded": int(graded),
+            "pending": int(pending), "coverage_pct": coverage_pct,
+            "window_days": days,
+        }
+    except Exception:
+        return {"total": 0, "graded": 0, "pending": 0, "coverage_pct": None, "window_days": days}
+
+
+def get_hit_rate_by_edge(stat: str, sport: str, edge_magnitude: float,
+                         min_samples: int = 20) -> tuple[float | None, int]:
+    """
+    Returns (hit_rate, sample_count) for the edge bucket containing edge_magnitude.
+
+    Used by the Kelly Criterion to replace the ad-hoc p_win formula with
+    the model's actual observed win rate at this edge level.
+
+    Returns (None, 0) if fewer than min_samples exist in the bucket.
+    Only uses the matching is_playoff context (regular season vs playoffs).
+    """
+    import pandas as pd
+
+    def _bucket(e: float) -> tuple[float, float]:
+        """Return (low, high) bounds of the edge bucket."""
+        ae = abs(e)
+        if ae < 1.0:  return (0.0, 1.0)
+        if ae < 2.0:  return (1.0, 2.0)
+        if ae < 3.5:  return (2.0, 3.5)
+        if ae < 6.0:  return (3.5, 6.0)
+        return (6.0, 999.0)
+
+    low, high = _bucket(edge_magnitude)
+    current_playoff = is_playoff_game()
+
+    try:
+        with get_db_conn() as conn:
+            df = pd.read_sql_query("""
+                SELECT result, edge FROM model_predictions
+                WHERE sport = ? AND stat = ?
+                  AND is_playoff = ?
+                  AND result IN ('Over Hit','Under Hit','Over Miss','Under Miss')
+                  AND ABS(edge) >= ? AND ABS(edge) < ?
+            """, conn, params=(sport, stat, current_playoff, low, high))
+
+        n = len(df)
+        if n < min_samples:
+            return None, n
+        hit_rate = df["result"].isin(["Over Hit", "Under Hit"]).mean()
+        return round(float(hit_rate), 4), n
+    except Exception:
+        return None, 0
 
 
 def load_predictions():
