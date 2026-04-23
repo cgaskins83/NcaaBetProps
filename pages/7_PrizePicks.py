@@ -324,7 +324,7 @@ if run_fetch:
 
     # Sort by EV desc (nulls last), then abs(edge) desc
     if not board_df.empty:
-        board_df["_sort"] = board_df["ev"].fillna(board_df["edge"].abs().fillna(-99) * 0.01)
+        board_df["_sort"] = board_df["ev"].fillna(pd.to_numeric(board_df["edge"], errors="coerce").abs().fillna(-99) * 0.01)
         board_df = board_df.sort_values("_sort", ascending=False).drop(columns="_sort")
 
     # Track predictions
