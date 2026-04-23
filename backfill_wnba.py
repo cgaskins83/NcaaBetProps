@@ -18,8 +18,9 @@ WNBA regular season + playoffs approximate date ranges:
     2020: Jul 25 – Oct 06  (bubble season)
     2021: May 14 – Oct 17
     2022: May 06 – Oct 09
-    2023: May 05 – Oct 10  (already in DB)
-    2024: May 14 – Oct 20  (already in DB)
+    2023: May 05 – Oct 10
+    2024: May 14 – Oct 20
+    2025: May 16 – Oct 19
 """
 
 import argparse
@@ -55,6 +56,7 @@ WNBA_SEASONS = {
     2022: (date(2022, 5,  6), date(2022, 10,  9)),
     2023: (date(2023, 5,  5), date(2023, 10, 10)),
     2024: (date(2024, 5, 14), date(2024, 10, 20)),
+    2025: (date(2025, 5, 16), date(2025, 10, 19)),
 }
 
 
