@@ -240,6 +240,41 @@ def fetch_tonights_slate():
     except Exception:
         return []
 
+# ── Elite scorer threshold ────────────────────────────────────────────────────
+@st.cache_data(ttl=3600)
+def _get_elite_pts_threshold(df: pd.DataFrame) -> float:
+    """
+    80th-percentile of per-player season-average points among WNBA players
+    with ≥10 games in the most recent calendar year.
+    WNBA uses calendar year seasons, so max year = current season.
+    """
+    if df.empty:
+        return 17.0
+    max_year = df['game_date'].dt.year.max()
+    season_df = df[df['game_date'].dt.year == max_year]
+    if season_df.empty:
+        season_df = df
+    player_avgs = (
+        season_df.groupby('player_name')
+        .agg(avg_pts=('points', 'mean'), n=('points', 'count'))
+        .query('n >= 10')['avg_pts']
+    )
+    if player_avgs.empty:
+        return 17.0
+    return float(np.percentile(player_avgs, 80))
+
+
+def _is_elite_scorer(player: str, p_data: pd.DataFrame, threshold: float) -> bool:
+    """True if player's season average points >= elite threshold."""
+    if p_data.empty:
+        return False
+    max_year = p_data['game_date'].dt.year.max()
+    season_rows = p_data[p_data['game_date'].dt.year == max_year]
+    if len(season_rows) < 5:
+        season_rows = p_data
+    return float(season_rows['points'].mean()) >= threshold
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def calc_implied_prob(odds: int) -> float:
     if odds == 0: return 0.0
@@ -286,6 +321,7 @@ if df.empty:
     st.stop()
 
 current_team_stats = build_team_database(df)
+elite_pts_threshold = _get_elite_pts_threshold(df)
 
 (master_tab1, master_tab2, master_tab3,
  master_tab4, master_tab5) = st.tabs([
@@ -378,6 +414,16 @@ with master_tab1:
             if ast_median   is not None and _bias_ast != 0.0: ast_median   -= _bias_ast
             if any(b != 0.0 for b in [_bias_pts,_bias_reb,_bias_ast]):
                 st.caption(f"Calibration active — pts: {_bias_pts:+.2f} | reb: {_bias_reb:+.2f} | ast: {_bias_ast:+.2f}")
+
+            # Elite scorer detection — top 20% of WNBA scorers this season
+            _is_elite = _is_elite_scorer(selected_player, p_data, elite_pts_threshold)
+            if _is_elite:
+                st.info(
+                    f"⭐ **Elite scorer** — {selected_player} is in the top 20% of WNBA scorers "
+                    f"(≥ {elite_pts_threshold:.1f} pts/g this season). LightGBM systematically "
+                    f"**underestimates top-tier players by ~1–2 pts** (regression-to-mean artifact). "
+                    f"Consider adding 1–2 pts to the points projection when building slips."
+                )
 
             if base_features.get('is_b2b'):
                 st.warning(f"⚠️ **BACK-TO-BACK** — {selected_player} played yesterday.")
@@ -756,6 +802,11 @@ with master_tab3:
             elif edge < 0:           signal,color = "⚠️ LEAN UNDER","warning"
             else:                    signal,color = "🚫 STAY AWAY","warning"
 
+            # Mark elite scorers — underestimation risk on points lines
+            _slip_elite = stat == 'PTS' and _is_elite_scorer(player, df[df['player_name']==player], elite_pts_threshold)
+            if _slip_elite:
+                signal = "⭐ " + signal
+
             # P(hit) from Poisson model — actual calibrated probability, not a normalized edge metric.
             _STAT_TO_POISSON = {
                 'PTS': 'points', 'REB': 'rebounds', 'AST': 'assists',
@@ -786,7 +837,8 @@ with master_tab3:
             slip_results.append({'Player':player,'Stat':stat,'PP Line':line,
                                  'Projection':round(proj_median,1),'Floor':round(proj_floor,1),
                                  'Ceiling':round(proj_ceil,1),'Edge':f"{edge:+.1f}",
-                                 'Signal':signal,'P(hit)':p_hit_display or "—"})
+                                 'Signal':signal,'P(hit)':p_hit_display or "—",
+                                 'Elite':_slip_elite})
         except Exception as e:
             st.error(f"Error projecting {player}: {e}")
 
@@ -844,12 +896,20 @@ with master_tab3:
 
         strong = [r for r in slip_results if "STRONG" in r['Signal']]
         avoid  = [r for r in slip_results if "STAY AWAY" in r['Signal'] or "LEAN" in r['Signal']]
+        elite_legs = [r for r in slip_results if r.get('Elite')]
         if strong:
             st.success("🔒 **Lock picks:** "+" · ".join(
                 f"{r['Player']} {r['Stat']} {'OVER' if '+' in r['Edge'] else 'UNDER'} {r['PP Line']}"
                 for r in strong))
         if avoid:
             st.warning("⚠️ **Consider removing:** "+" · ".join(f"{r['Player']} {r['Stat']}" for r in avoid))
+        if elite_legs:
+            names = ", ".join(r['Player'] for r in elite_legs)
+            st.info(
+                f"⭐ **Elite scorer adjustment** — {names}: model may underestimate by ~1–2 pts "
+                f"(regression-to-mean). The projection above does NOT include this adjustment. "
+                f"Manually add 1–2 pts when evaluating these legs."
+            )
 
         # Correlation check
         st.markdown("---")
@@ -1034,6 +1094,7 @@ with master_tab5:
                     slate_rows.append({
                         'Player':   player, 'Team': team, 'Opponent': opponent,
                         'Status':   inj_status if inj_status else "Active",
+                        '⭐':       "⭐" if _is_elite_scorer(player, p_data, elite_pts_threshold) else "",
                         'Proj Pts': round(proj_pts,1) if proj_pts is not None else None,
                         'Proj Reb': round(proj_reb,1) if proj_reb is not None else None,
                         'Proj Ast': round(proj_ast,1) if proj_ast is not None else None,
@@ -1053,4 +1114,8 @@ with master_tab5:
             if sort_col in slate_df.columns:
                 slate_df = slate_df.sort_values(sort_col, ascending=False, na_position='last')
             st.dataframe(slate_df, use_container_width=True, hide_index=True)
-            st.caption(f"{len(slate_df)} players projected across {len(active_teams)} teams.")
+            st.caption(
+                f"{len(slate_df)} players projected across {len(active_teams)} teams. "
+                f"⭐ = top-20% WNBA scorer (≥ {elite_pts_threshold:.1f} pts/g) — "
+                f"model may underestimate these players by ~1–2 pts."
+            )

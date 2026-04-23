@@ -36,7 +36,7 @@ with col4:
 
 col5, col6, _, _ = st.columns(4)
 with col5:
-    st.page_link("pages/8_Live_Board.py", label="Live Edge Board", icon="⚡")
+    st.page_link("pages/7_PrizePicks.py", label="Live Edge Board", icon="⚡")
     st.caption("One-click NBA / WNBA PrizePicks edge list — tiered by Poisson EV")
 with col6:
     st.page_link("pages/6_Optimizer.py", label="Slate Optimizer", icon="🎯")
