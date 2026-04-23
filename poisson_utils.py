@@ -78,7 +78,8 @@ def predict_mu_sigma(bundle: dict, features: dict) -> tuple[float | None, float 
     if mu is None:
         return None, None
     phi   = bundle.get("phi", 1.0) if bundle else 1.0
-    sigma = math.sqrt(max(phi * mu, 0.01))
+    power = bundle.get("tweedie_power", 1.0) if bundle else 1.0  # defaults to 1.0 for old bundles
+    sigma = math.sqrt(max(phi * (mu ** power), 0.01))
     return mu, sigma
 
 

@@ -129,16 +129,21 @@ def retrain_stat(df_features: pd.DataFrame, gender: str, stat: str) -> dict:
             m.fit(X, y)
             joblib.dump({"model": m, "features": feature_cols}, _model_path(gender, stat, q_label))
 
-        # Tweedie model — estimate overdispersion phi so callers use Normal CDF
+        # Tweedie model — estimate overdispersion phi on HELD-OUT test set.
+        # phi is computed out-of-sample (X_test) to avoid in-sample compression.
+        # sigma = sqrt(phi * mu^tweedie_power) per the Tweedie variance formula.
+        TWEEDIE_POWER = 1.5
         y_pos = y.clip(lower=0.01)
-        m_tw  = lgb.LGBMRegressor(objective="tweedie", tweedie_variance_power=1.5, **_params)
+        m_tw  = lgb.LGBMRegressor(objective="tweedie", tweedie_variance_power=TWEEDIE_POWER, **_params)
         m_tw.fit(X, y_pos)
-        mu_train = m_tw.predict(X)
-        phi      = max(float(np.var(y_pos.values - mu_train) / max(float(np.mean(mu_train)), 0.1)), 1.0)
+        y_test_pos = y_test.clip(lower=0.01).values
+        mu_val     = np.maximum(m_tw.predict(X_test), 0.01)
+        # Method-of-moments: phi = mean((y - mu)^2 / mu^p)
+        phi = max(float(np.mean((y_test_pos - mu_val) ** 2 / (mu_val ** TWEEDIE_POWER))), 1.0)
         poisson_path = _model_path(gender, stat, "poisson")
         if os.path.exists(poisson_path):
             shutil.copy2(poisson_path, poisson_path.replace(".joblib", "_prev.joblib"))
-        joblib.dump({"model": m_tw, "features": feature_cols, "phi": phi}, poisson_path)
+        joblib.dump({"model": m_tw, "features": feature_cols, "phi": phi, "tweedie_power": TWEEDIE_POWER}, poisson_path)
 
     return {
         "stat":           stat,
