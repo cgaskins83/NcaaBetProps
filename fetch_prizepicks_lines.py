@@ -94,7 +94,7 @@ def load_cookie() -> str:
 # PrizePicks API
 # ─────────────────────────────────────────────────────────────────────────────
 
-def fetch_projections(league_id: int, cookie: str) -> dict:
+def fetch_projections(league_id: int, cookie: str, odds_type: str = "standard") -> dict:
     url = "https://api.prizepicks.com/projections"
     params = {
         "league_id":   league_id,
@@ -102,6 +102,7 @@ def fetch_projections(league_id: int, cookie: str) -> dict:
         "in_game":     "false",
         "single_stat": "true",
         "include":     "new_player,game",
+        "odds_type":   odds_type,
     }
     headers = {
         "Accept":       "application/json",
@@ -331,7 +332,7 @@ def main():
 
     # ── Fetch lines ───────────────────────────────────────────────────────────
     print(f"\nFetching {sport} lines from PrizePicks...")
-    payload  = fetch_projections(LEAGUE_IDS[sport], cookie)
+    payload  = fetch_projections(LEAGUE_IDS[sport], cookie, odds_type=args.odds_type or "standard")
     lines_df = parse_lines(payload)
 
     if lines_df.empty:
@@ -340,9 +341,6 @@ def main():
 
     # Keep only single-stat props with a matching model stat
     lines_df = lines_df[lines_df["stat"].notna()].copy()
-
-    if args.odds_type:
-        lines_df = lines_df[lines_df["odds_type"] == args.odds_type]
 
     print(f"Found {len(lines_df)} single-stat lines\n")
 
