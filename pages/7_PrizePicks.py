@@ -274,23 +274,33 @@ if run_fetch:
                 if p_bun is not None and line is not None:
                     mu, sigma = predict_mu_sigma(p_bun, feats)
                     if mu is not None:
+                        # Sanity-check: if the Poisson mu is more than 50% off from
+                        # the player's own ewma, the model is extrapolating out-of-sample
+                        # (common late in the season for star players). Fall back to
+                        # ewma_pts as mu with sigma = 30% of ewma (typical NBA spread).
+                        ewma_ref = feats.get("ewma_pts") or feats.get("ewma_reb") or feats.get("ewma_ast") or mu
+                        if ewma_ref > 1.0 and abs(mu - ewma_ref) / ewma_ref > 0.50:
+                            mu    = ewma_ref
+                            sigma = max(ewma_ref * 0.30, 1.0)
                         po, pu, ev = pick_ev(mu, line, sigma)
-                        ev_val  = ev
-                        if po >= pu:
-                            p_hit, p_other = po, pu
-                        else:
-                            p_hit, p_other = pu, po
+                        ev_val = ev
+                        # Store both sides — p_hit will be aligned to side below
+                        _po, _pu = po, pu
 
         # Tier: EV primary, abs(edge) fallback — thresholds are sport-specific
         tier = _ev_to_tier(ev_val, sport) if ev_val is not None else _edge_to_tier(abs(edge) if edge is not None else None, sport)
 
-        # Direction: use edge sign (p_hit is already set to the winning-side probability)
+        # Direction: median model edge takes priority; Poisson is fallback
         if edge is not None:
             side = "OVER" if edge >= 0 else "UNDER"
         elif ev_val is not None:
-            side = "OVER" if (p_hit or 0) >= 0.5 else "UNDER"
+            side = "OVER" if (_po >= _pu) else "UNDER"
         else:
             side = "—"
+
+        # p_hit must match the displayed side — never show the opposite side's probability
+        if ev_val is not None:
+            p_hit = _po if side == "OVER" else _pu
 
         inj_status = inj_map.get(_normalize_name(player), {}).get("status", "")
 
