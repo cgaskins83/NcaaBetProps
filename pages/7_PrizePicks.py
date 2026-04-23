@@ -274,15 +274,17 @@ if run_fetch:
                 if p_bun is not None and line is not None:
                     mu, sigma = predict_mu_sigma(p_bun, feats)
                     if mu is not None:
-                        # Sanity-check: if the Poisson mu is more than 50% off from
-                        # the player's own ewma, the model is extrapolating out-of-sample
-                        # (common late in the season for star players). Fall back to
-                        # ewma_pts as mu with sigma = 30% of ewma (typical NBA spread).
+                        # Sanity-check: if the Poisson mu is more than 30% off from
+                        # the player's own ewma, the model is extrapolating out-of-sample.
+                        # Fall back to ewma as mu with sigma = 40% of ewma (typical spread).
                         ewma_ref = feats.get("ewma_pts") or feats.get("ewma_reb") or feats.get("ewma_ast") or mu
-                        if ewma_ref > 1.0 and abs(mu - ewma_ref) / ewma_ref > 0.50:
+                        if ewma_ref > 1.0 and abs(mu - ewma_ref) / ewma_ref > 0.30:
                             mu    = ewma_ref
-                            sigma = max(ewma_ref * 0.30, 1.0)
+                            sigma = max(ewma_ref * 0.40, 1.5)
+                        # Cap probabilities at 97% — true 100% confidence is never warranted
                         po, pu, ev = pick_ev(mu, line, sigma)
+                        po = min(po, 0.97); pu = min(pu, 0.97)
+                        ev = round(max(po, pu) * 2 - 1, 4)
                         ev_val = ev
                         # Store both sides — p_hit will be aligned to side below
                         _po, _pu = po, pu
