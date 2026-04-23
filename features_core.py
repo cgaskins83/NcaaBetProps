@@ -90,6 +90,35 @@ def get_opponent_defense_vs_position(
         return float(pts_at_pos.tail(5).mean())
 
 
+def _season_year(game_date, sport: str) -> int:
+    """
+    Map a game date to its season year — matches predict_team.py's logic exactly.
+    WNBA uses plain calendar year (games May-Oct, all in one year).
+    NBA/NCAA use the spring year: Oct-Dec 2024 → season 2025.
+    """
+    d = pd.Timestamp(game_date)
+    if sport.upper() == "WNBA":
+        return d.year
+    return d.year + 1 if d.month >= 10 else d.year
+
+
+def _current_season_slice(p_data: pd.DataFrame, sport: str) -> pd.DataFrame:
+    """
+    Return rows from p_data that belong to the most recent season.
+    Matches the season boundary logic used in predict_team.py so inference
+    EWMA features are computed the same way the model was trained.
+    Falls back to full history if current season has < 5 rows.
+    """
+    if p_data.empty:
+        return p_data
+    p_data = p_data.copy()
+    p_data["_sy"] = p_data["game_date"].apply(lambda d: _season_year(d, sport))
+    current_sy = p_data["_sy"].max()
+    current = p_data[p_data["_sy"] == current_sy].drop(columns="_sy")
+    full = p_data.drop(columns="_sy")
+    return current if len(current) >= 5 else full
+
+
 def get_live_features(
     p_data: pd.DataFrame,
     opponent_name: str,
@@ -117,18 +146,24 @@ def get_live_features(
 
     p_data = p_data.sort_values("game_date").copy()
     p_data["game_date"] = pd.to_datetime(p_data["game_date"])
-    p_data["ewma_pts"]  = p_data["points"].ewm(span=5, adjust=False).mean()
-    p_data["ewma_mins"] = p_data["minutes"].ewm(span=5, adjust=False).mean()
-    p_data["ewma_fga"]  = p_data["fga"].ewm(span=5, adjust=False).mean()
 
-    last_game = p_data.iloc[-1]
-    last_5    = p_data.tail(5)
-    last_3    = p_data.tail(3)
+    # Use within-season data for EWMA + form features to match training logic.
+    # Full history is still used for home/away splits and opponent context.
+    season_data = _current_season_slice(p_data, sport)
+
+    season_data["ewma_pts"]  = season_data["points"].ewm(span=5, adjust=False).mean()
+    season_data["ewma_mins"] = season_data["minutes"].ewm(span=5, adjust=False).mean()
+    season_data["ewma_fga"]  = season_data["fga"].ewm(span=5, adjust=False).mean()
+
+    # Sync ewma columns back to p_data for last_game lookup (use season_data directly)
+    last_game = season_data.iloc[-1]
+    last_5    = season_data.tail(5)
+    last_3    = season_data.tail(3)
 
     # ── Days rest & B2B ───────────────────────────────────────────────────────
-    if len(p_data) >= 2:
+    if len(season_data) >= 2:
         days_rest = min(
-            int((p_data.iloc[-1]["game_date"] - p_data.iloc[-2]["game_date"]).days), 10
+            int((season_data.iloc[-1]["game_date"] - season_data.iloc[-2]["game_date"]).days), 10
         )
     else:
         days_rest = 2
@@ -136,7 +171,7 @@ def get_live_features(
 
     # ── is_home: look up last game this player played vs this opponent ─────────
     opp_games = df_full[
-        (df_full["player_name"] == p_data.iloc[0]["player_name"])
+        (df_full["player_name"] == season_data.iloc[0]["player_name"])
         & (df_full["opponent"] == opponent_name)
     ]
     if not opp_games.empty and "is_home" in opp_games.columns:
@@ -155,7 +190,7 @@ def get_live_features(
         _league_pace = defaults["opp_pace"]
 
     # ── Opponent defensive context ─────────────────────────────────────────────
-    player_position = p_data.iloc[0]["position"] if "position" in p_data.columns else None
+    player_position = season_data.iloc[0]["position"] if "position" in season_data.columns else None
     opp_def_rating  = get_opponent_defense_vs_position(
         opponent_name, player_position, df_full, sport=sport, league_avg_pace=_league_pace
     )
@@ -201,11 +236,11 @@ def get_live_features(
     # ── Variance features ──────────────────────────────────────────────────────
     pts_std = float(last_5["points"].std() or 0.0)
 
-    has_reb = "rebounds" in p_data.columns
-    has_ast = "assists"  in p_data.columns
-    has_stl = "steals"   in p_data.columns
-    has_blk = "blocks"   in p_data.columns
-    has_3pm = "threepm"  in p_data.columns
+    has_reb = "rebounds" in season_data.columns
+    has_ast = "assists"  in season_data.columns
+    has_stl = "steals"   in season_data.columns
+    has_blk = "blocks"   in season_data.columns
+    has_3pm = "threepm"  in season_data.columns
 
     reb_std_last_5     = float(last_5["rebounds"].std() or 0.0) if has_reb else 0.0
     ast_std_last_5     = float(last_5["assists"].std()  or 0.0) if has_ast else 0.0
@@ -218,12 +253,12 @@ def get_live_features(
     if np.isnan(blk_std_last_5):     blk_std_last_5     = 0.0
     if np.isnan(threepm_std_last_5): threepm_std_last_5 = 0.0
 
-    # ── EWMA for all stat types ────────────────────────────────────────────────
-    ewma_reb = float(p_data["rebounds"].ewm(span=5, adjust=False).mean().iloc[-1]) if has_reb else 0.0
-    ewma_ast = float(p_data["assists"].ewm(span=5, adjust=False).mean().iloc[-1])  if has_ast else 0.0
-    ewma_stl = float(p_data["steals"].ewm(span=5, adjust=False).mean().iloc[-1])   if has_stl else 0.0
-    ewma_blk = float(p_data["blocks"].ewm(span=5, adjust=False).mean().iloc[-1])   if has_blk else 0.0
-    ewma_3pm = float(p_data["threepm"].ewm(span=5, adjust=False).mean().iloc[-1])  if has_3pm else 0.0
+    # ── EWMA for all stat types — within-season only (matches training) ────────
+    ewma_reb = float(season_data["rebounds"].ewm(span=5, adjust=False).mean().iloc[-1]) if has_reb else 0.0
+    ewma_ast = float(season_data["assists"].ewm(span=5, adjust=False).mean().iloc[-1])  if has_ast else 0.0
+    ewma_stl = float(season_data["steals"].ewm(span=5, adjust=False).mean().iloc[-1])   if has_stl else 0.0
+    ewma_blk = float(season_data["blocks"].ewm(span=5, adjust=False).mean().iloc[-1])   if has_blk else 0.0
+    ewma_3pm = float(season_data["threepm"].ewm(span=5, adjust=False).mean().iloc[-1])  if has_3pm else 0.0
 
     # ── Volume / form features ─────────────────────────────────────────────────
     pts_last_3  = float(last_3["points"].mean())
@@ -237,15 +272,15 @@ def get_live_features(
     volume_proxy = usg_proxy * mins_last_3
     form_trend   = (pts_last_3 / mins_last_3) - (pts_last_5 / mins_last_5)
 
-    # ── Season averages ────────────────────────────────────────────────────────
-    season_avg_pts = float(p_data["points"].mean())
-    season_avg_reb = float(p_data["rebounds"].mean()) if has_reb else 0.0
-    season_avg_ast = float(p_data["assists"].mean())  if has_ast else 0.0
-    season_avg_stl = float(p_data["steals"].mean())   if has_stl else 0.0
-    season_avg_blk = float(p_data["blocks"].mean())   if has_blk else 0.0
-    season_avg_3pm = float(p_data["threepm"].mean())  if has_3pm else 0.0
+    # ── Season averages — within-season only (matches training) ───────────────
+    season_avg_pts = float(season_data["points"].mean())
+    season_avg_reb = float(season_data["rebounds"].mean()) if has_reb else 0.0
+    season_avg_ast = float(season_data["assists"].mean())  if has_ast else 0.0
+    season_avg_stl = float(season_data["steals"].mean())   if has_stl else 0.0
+    season_avg_blk = float(season_data["blocks"].mean())   if has_blk else 0.0
+    season_avg_3pm = float(season_data["threepm"].mean())  if has_3pm else 0.0
 
-    # ── Home/away splits ───────────────────────────────────────────────────────
+    # ── Home/away splits — use full history for stability ─────────────────────
     home_games = p_data[p_data["is_home"] == 1] if "is_home" in p_data.columns else pd.DataFrame()
     away_games = p_data[p_data["is_home"] == 0] if "is_home" in p_data.columns else pd.DataFrame()
     player_home_avg_pts = float(home_games["points"].mean()) if len(home_games) >= 3 else season_avg_pts

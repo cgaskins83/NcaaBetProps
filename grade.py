@@ -311,12 +311,20 @@ def get_coverage_stats(days: int = 7) -> dict:
 
 
 def get_hit_rate_by_edge(stat: str, sport: str, edge_magnitude: float,
-                         min_samples: int = 20) -> tuple[float | None, int]:
+                         min_samples: int = 20,
+                         shrinkage_weight: int = 30) -> tuple[float | None, int]:
     """
-    Returns (hit_rate, sample_count) for the edge bucket containing edge_magnitude.
+    Returns (shrunk_hit_rate, sample_count) for the edge bucket containing edge_magnitude.
 
     Used by the Kelly Criterion to replace the ad-hoc p_win formula with
     the model's actual observed win rate at this edge level.
+
+    Applies Bayesian shrinkage toward 0.5 (the fair-coin prior):
+        p_shrunk = (n * hit_rate + shrinkage_weight * 0.5) / (n + shrinkage_weight)
+
+    With shrinkage_weight=30, an observed 60% hit rate from 30 samples shrinks to 55%.
+    This prevents Kelly from dramatically oversizing on small observed samples.
+    At n=300+ samples the shrinkage effect is <1% — effectively zero.
 
     Returns (None, 0) if fewer than min_samples exist in the bucket.
     Only uses the matching is_playoff context (regular season vs playoffs).
@@ -348,8 +356,11 @@ def get_hit_rate_by_edge(stat: str, sport: str, edge_magnitude: float,
         n = len(df)
         if n < min_samples:
             return None, n
-        hit_rate = df["result"].isin(["Over Hit", "Under Hit"]).mean()
-        return round(float(hit_rate), 4), n
+
+        raw_rate = df["result"].isin(["Over Hit", "Under Hit"]).mean()
+        # Shrink toward 0.5 — prevents Kelly oversizing on small samples
+        shrunk = (n * raw_rate + shrinkage_weight * 0.5) / (n + shrinkage_weight)
+        return round(float(shrunk), 4), n
     except Exception:
         return None, 0
 

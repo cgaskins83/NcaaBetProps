@@ -1019,6 +1019,40 @@ with master_tab3:
         st.markdown("---")
         st.markdown("### 📋 Full Slip Summary")
         st.dataframe(pd.DataFrame(slip_results), use_container_width=True, hide_index=True)
+
+        # ── Pick'em Slip EV ────────────────────────────────────────────────────
+        _PP_PAYOUTS = {2: 3.0, 3: 5.0, 4: 10.0, 5: 20.0, 6: 40.0}
+        n_legs = len(slip_results)
+        payout = _PP_PAYOUTS.get(n_legs)
+        _phit_vals = []
+        for r in slip_results:
+            ph = r.get('P(hit)', '—')
+            if ph and ph != '—':
+                try:
+                    _phit_vals.append(float(ph.strip('%')) / 100)
+                except ValueError:
+                    pass
+
+        if payout and _phit_vals:
+            p_slip = 1.0
+            for ph in _phit_vals:
+                p_slip *= ph
+            slip_ev = round(p_slip * payout - 1, 4)
+            n_with_model = len(_phit_vals)
+
+            se1, se2, se3, se4 = st.columns(4)
+            se1.metric(f"Payout ({n_legs}-pick)", f"{payout}x")
+            se2.metric("P(all hit)", f"{p_slip:.1%}" if n_with_model == n_legs else f"~{p_slip:.1%}*")
+            se3.metric("Slip EV", f"{slip_ev:+.3f}")
+            se4.metric("Legs w/ Model", f"{n_with_model}/{n_legs}")
+
+            if slip_ev > 0:
+                st.success(f"✅ **+EV slip** — P(all hit) {p_slip:.1%} × {payout}x = **{slip_ev:+.3f} EV per unit**")
+            else:
+                st.warning(f"⚠️ **-EV slip** — P(all hit) {p_slip:.1%} × {payout}x = **{slip_ev:+.3f} EV** · Consider dropping weak legs.")
+            if n_with_model < n_legs:
+                st.caption(f"* {n_legs - n_with_model} leg(s) missing Poisson model — P(slip) is a lower bound.")
+
         strong  = [r for r in slip_results if "STRONG" in r['Signal']]
         avoid   = [r for r in slip_results if "STAY AWAY" in r['Signal'] or "LEAN" in r['Signal']]
         if strong:
