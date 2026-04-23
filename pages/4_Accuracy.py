@@ -59,6 +59,15 @@ if cov7["total"] > 0 or cov30["total"] > 0:
 # ── Load data ──────────────────────────────────────────────────────────────
 df = load_predictions()
 
+# Exclude Demon / Goblin picks — OVER-only bets with non-standard multipliers.
+# They inflate hit rates because the model trivially predicts UNDER on them.
+if 'odds_type' in df.columns:
+    before = len(df)
+    df = df[df['odds_type'].isin(['standard', None]) | df['odds_type'].isna()].copy()
+    excluded = before - len(df)
+    if excluded > 0:
+        st.caption(f"ℹ️ Excluded {excluded} Demon/Goblin prediction(s) from accuracy stats.")
+
 if df.empty:
     st.info(
         "No predictions tracked yet.\n\n"

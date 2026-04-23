@@ -162,6 +162,8 @@ def ensure_table():
             conn.execute("ALTER TABLE model_predictions ADD COLUMN is_playoff INTEGER DEFAULT 0")
         if 'p_hit' not in existing:
             conn.execute("ALTER TABLE model_predictions ADD COLUMN p_hit REAL")
+        if 'odds_type' not in existing:
+            conn.execute("ALTER TABLE model_predictions ADD COLUMN odds_type TEXT DEFAULT 'standard'")
     _table_ready = True
 
 
@@ -172,7 +174,8 @@ ensure_table()
 def save_prediction(sport: str, player: str, team: str, opponent: str,
                     stat: str, line: float,
                     pred_floor: float, pred_median: float, pred_ceiling: float,
-                    game_date: str = None, p_hit: float = None):
+                    game_date: str = None, p_hit: float = None,
+                    odds_type: str = "standard"):
     """
     Log a model prediction. Call when user clicks "Track Prediction".
     Returns the pred_id so UI can confirm the save.
@@ -197,8 +200,8 @@ def save_prediction(sport: str, player: str, team: str, opponent: str,
             INSERT INTO model_predictions
                 (pred_id, saved_at, sport, player, team, opponent,
                  game_date, stat, line, pred_floor, pred_median, pred_ceiling,
-                 edge, signal, result, is_playoff, p_hit)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending',?,?)
+                 edge, signal, result, is_playoff, p_hit, odds_type)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending',?,?,?)
         """, (
             pred_id,
             datetime.now().strftime('%Y-%m-%d %H:%M'),
@@ -208,6 +211,7 @@ def save_prediction(sport: str, player: str, team: str, opponent: str,
             edge, signal,
             playoff_fl,
             round(p_hit, 4) if p_hit is not None else None,
+            odds_type,
         ))
     return pred_id
 

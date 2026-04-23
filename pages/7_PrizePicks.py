@@ -203,6 +203,15 @@ if run_fetch:
         st.warning("No lines returned. Either no games today or the cookie needs refreshing.")
         st.stop()
 
+    # Drop Demon / Goblin lines — these are OVER-only bets with non-standard
+    # multipliers. They are not comparable to standard pick'em props and would
+    # inflate hit-rate stats since the model trivially predicts UNDER on them.
+    if "odds_type" in lines_df.columns:
+        demon_goblin = lines_df[lines_df["odds_type"].isin(["demon", "goblin"])]
+        if not demon_goblin.empty:
+            st.caption(f"ℹ️ Excluded {len(demon_goblin)} Demon/Goblin line(s) — standard picks only.")
+        lines_df = lines_df[lines_df["odds_type"] == "standard"].copy()
+
     lines_df = lines_df[lines_df["stat"].notna()].copy()
 
     # Load DB + models
