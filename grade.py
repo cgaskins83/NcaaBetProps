@@ -16,6 +16,60 @@ from datetime import datetime, date
 from config import DB_NAME as DB_PATH
 
 
+# Team abbreviation → full name for all four leagues.
+# Used to normalize opponent names saved from PrizePicks (abbrevs)
+# so they match player_logs entries (full names from ESPN scraper).
+_TEAM_ABBREV: dict[str, str] = {
+    # NBA
+    "ATL": "Atlanta Hawks",       "BOS": "Boston Celtics",
+    "BKN": "Brooklyn Nets",       "CHA": "Charlotte Hornets",
+    "CHI": "Chicago Bulls",       "CLE": "Cleveland Cavaliers",
+    "DAL": "Dallas Mavericks",    "DEN": "Denver Nuggets",
+    "DET": "Detroit Pistons",     "GSW": "Golden State Warriors",
+    "HOU": "Houston Rockets",     "IND": "Indiana Pacers",
+    "LAC": "LA Clippers",         "LAL": "Los Angeles Lakers",
+    "MEM": "Memphis Grizzlies",   "MIA": "Miami Heat",
+    "MIL": "Milwaukee Bucks",     "MIN": "Minnesota Timberwolves",
+    "NOP": "New Orleans Pelicans","NYK": "New York Knicks",
+    "OKC": "Oklahoma City Thunder","ORL": "Orlando Magic",
+    "PHI": "Philadelphia 76ers",  "PHX": "Phoenix Suns",
+    "POR": "Portland Trail Blazers","SAC": "Sacramento Kings",
+    "SAS": "San Antonio Spurs",   "TOR": "Toronto Raptors",
+    "UTA": "Utah Jazz",           "WAS": "Washington Wizards",
+    # WNBA
+    "ATL": "Atlanta Dream",       "CHI": "Chicago Sky",
+    "CON": "Connecticut Sun",     "DAL": "Dallas Wings",
+    "IND": "Indiana Fever",       "LAS": "Las Vegas Aces",
+    "LAX": "Los Angeles Sparks",  "MIN": "Minnesota Lynx",
+    "NYL": "New York Liberty",    "PHO": "Phoenix Mercury",
+    "SEA": "Seattle Storm",       "WAS": "Washington Mystics",
+}
+
+
+def _expand_opponent(opp: str) -> list[str]:
+    """
+    Return candidate opponent strings to try in the DB query.
+    Handles:
+      - PrizePicks abbreviations like "ATL" → "Atlanta Hawks"
+      - "vs ATL" / "@ ATL" prefixes
+      - Already-full names passed through unchanged
+    Always returns the original string as a fallback.
+    """
+    if not opp:
+        return []
+    clean = opp.strip().lstrip("@").lstrip("vs ").strip()
+    candidates = [opp]  # always try the raw value first
+    if clean != opp:
+        candidates.append(clean)
+    expanded = _TEAM_ABBREV.get(clean.upper())
+    if expanded and expanded not in candidates:
+        candidates.append(expanded)
+    # Also try the upper-cased abbreviation directly
+    if clean.upper() in _TEAM_ABBREV and clean.upper() not in candidates:
+        candidates.append(clean.upper())
+    return candidates
+
+
 def _normalize_name(name: str) -> str:
     """
     Canonical form for fuzzy player-name matching.
@@ -199,30 +253,46 @@ def grade_pending_predictions():
             if not game_date_iso:
                 continue
 
-            # Try exact date first; if not found, expand to a ±2 day window.
-            # The ±2 day window handles late scraping and timezone edge cases
-            # without risking grabbing the wrong game (we still match opponent).
-            row = conn.execute(f"""
-                SELECT {stat_col} as actual_val, replace(game_date, '/', '-') as gd
-                FROM player_logs
-                WHERE player_name = ?
-                  AND opponent = ?
-                  AND replace(game_date, '/', '-') = ?
-                ORDER BY game_date ASC
-                LIMIT 1
-            """, (db_name, pred['opponent'], game_date_iso)).fetchone()
+            # Build expanded opponent candidates (handles "ATL" → "Atlanta Hawks" etc.)
+            opp_candidates = _expand_opponent(pred['opponent'] or '')
 
-            if row is None:
-                # Expand window: same opponent within 2 days after the saved date
-                row = conn.execute(f"""
-                    SELECT {stat_col} as actual_val, replace(game_date, '/', '-') as gd
+            # Helper: try a query with each opponent candidate, return first hit
+            def _try_query(date_clause: str, date_params: list):
+                if opp_candidates:
+                    ph = ",".join("?" * len(opp_candidates))
+                    return conn.execute(f"""
+                        SELECT {stat_col} as actual_val
+                        FROM player_logs
+                        WHERE player_name = ?
+                          AND opponent IN ({ph})
+                          AND {date_clause}
+                        ORDER BY game_date ASC LIMIT 1
+                    """, [db_name] + opp_candidates + date_params).fetchone()
+                # No opponent info — match on player + date only
+                return conn.execute(f"""
+                    SELECT {stat_col} as actual_val
                     FROM player_logs
                     WHERE player_name = ?
-                      AND opponent = ?
-                      AND replace(game_date, '/', '-') BETWEEN ? AND date(?, '+2 days')
-                    ORDER BY game_date ASC
-                    LIMIT 1
-                """, (db_name, pred['opponent'], game_date_iso, game_date_iso)).fetchone()
+                      AND {date_clause}
+                    ORDER BY game_date ASC LIMIT 1
+                """, [db_name] + date_params).fetchone()
+
+            # Try exact date first, then ±2 day window
+            date_exact  = "replace(game_date, '/', '-') = ?"
+            date_window = "replace(game_date, '/', '-') BETWEEN ? AND date(?, '+2 days')"
+
+            row = _try_query(date_exact, [game_date_iso])
+            if row is None:
+                row = _try_query(date_window, [game_date_iso, game_date_iso])
+
+            # Last resort: player + date only (no opponent filter)
+            if row is None:
+                row = conn.execute(f"""
+                    SELECT {stat_col} as actual_val FROM player_logs
+                    WHERE player_name = ?
+                      AND replace(game_date, '/', '-') = ?
+                    ORDER BY game_date ASC LIMIT 1
+                """, (db_name, game_date_iso)).fetchone()
 
             if row is None:
                 continue
