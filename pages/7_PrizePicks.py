@@ -284,29 +284,11 @@ if run_fetch:
         # Tier: EV primary, abs(edge) fallback — thresholds are sport-specific
         tier = _ev_to_tier(ev_val, sport) if ev_val is not None else _edge_to_tier(abs(edge) if edge is not None else None, sport)
 
-        # Direction
-        if ev_val is not None:
-            side = "OVER" if (p_hit is not None and p_hit == (
-                pick_ev(predict_mu_sigma(poisson_bundles.get(stat), feat_cache.get((
-                    _resolve_player_name(player, name_index),
-                    _resolve_player_name(row.get("opponent",""), name_index) if row.get("opponent","") else "",
-                    int(row.get("is_home",1))
-                ), {}))[0] if poisson_bundles.get(stat) else 0) and p_hit >= 0.5
-            ) else "UNDER") else (
-                "OVER" if (edge is not None and edge >= 0) else ("UNDER" if edge is not None else "—")
-            )
-        elif edge is not None:
-            side = "OVER" if edge >= 0 else "UNDER"
-        else:
-            side = "—"
-
-        # Simpler direction: use edge sign, since p_hit is already the winning side
-        if ev_val is not None and edge is not None:
+        # Direction: use edge sign (p_hit is already set to the winning-side probability)
+        if edge is not None:
             side = "OVER" if edge >= 0 else "UNDER"
         elif ev_val is not None:
-            side = "OVER"  # mu > line implied by positive EV on over
-        elif edge is not None:
-            side = "OVER" if edge >= 0 else "UNDER"
+            side = "OVER" if (p_hit or 0) >= 0.5 else "UNDER"
         else:
             side = "—"
 
