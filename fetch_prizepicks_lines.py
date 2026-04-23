@@ -22,6 +22,7 @@ Cookies expire (~24h) — re-run --set-cookie if you get 401/403 errors.
 """
 
 import argparse
+import os
 import sys
 import sqlite3
 import unicodedata
@@ -34,7 +35,9 @@ from datetime import datetime
 # ── Paths ─────────────────────────────────────────────────────────────────────
 SCRIPT_DIR  = Path(__file__).parent
 APP_DIR     = Path("/Users/KiKo/Documents/Projects/NcaaBetProps")
-COOKIE_FILE = SCRIPT_DIR / ".prizepicks_cookie"
+# On Render, PP_COOKIE_FILE points to the persistent disk so the cookie
+# survives redeploys. Locally falls back to the repo root.
+COOKIE_FILE = Path(os.environ.get("PP_COOKIE_FILE", str(SCRIPT_DIR / ".prizepicks_cookie")))
 
 sys.path.insert(0, str(APP_DIR))
 from config import DB_NAME
