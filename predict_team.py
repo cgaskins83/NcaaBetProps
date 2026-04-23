@@ -421,14 +421,16 @@ def train_and_evaluate_models(df_features, stat: str = 'points'):
     model_high = lgb.LGBMRegressor(objective='quantile', alpha=0.85, **_params).fit(X, y)
 
     # Tweedie model: power=1.5 sits between Poisson and Gamma, handles overdispersion.
-    # Estimate phi = Var(residuals)/mean(mu) — the overdispersion multiplier.
-    # Downstream: sigma(x) = sqrt(phi * mu(x)), P(X>line) via Normal CDF.
+    # phi estimated on HELD-OUT test set (out-of-sample) via method-of-moments:
+    #   phi = mean((y - mu)^2 / mu^p)  where p = tweedie_variance_power
+    # Stored alongside tweedie_power so poisson_utils uses sigma = sqrt(phi * mu^p).
+    TWEEDIE_POWER = 1.5
     y_pos    = y.clip(lower=0.01)
-    model_tw = lgb.LGBMRegressor(objective='tweedie', tweedie_variance_power=1.5, **_params)
+    model_tw = lgb.LGBMRegressor(objective='tweedie', tweedie_variance_power=TWEEDIE_POWER, **_params)
     model_tw.fit(X, y_pos)
-    mu_train = model_tw.predict(X)
-    phi = float(np.var(y_pos.values - mu_train) / max(float(np.mean(mu_train)), 0.1))
-    phi = max(phi, 1.0)   # overdispersion ≥ 1 by definition
+    y_test_pos = y_test.clip(lower=0.01).values
+    mu_val     = np.maximum(model_tw.predict(X_test), 0.01)
+    phi = max(float(np.mean((y_test_pos - mu_val) ** 2 / (mu_val ** TWEEDIE_POWER))), 1.0)
     print(f"  phi={phi:.2f}  (overdispersion; Poisson would be 1.0)")
 
     g      = getattr(train_and_evaluate_models, '_gender', 'W').lower()
@@ -436,7 +438,8 @@ def train_and_evaluate_models(df_features, stat: str = 'points'):
     joblib.dump({'model': model_low,  'features': feature_cols},             f'fmr_plyr_{g}{suffix}_floor_model.joblib')
     joblib.dump({'model': model_mid,  'features': feature_cols},             f'fmr_plyr_{g}{suffix}_median_model.joblib')
     joblib.dump({'model': model_high, 'features': feature_cols},             f'fmr_plyr_{g}{suffix}_ceiling_model.joblib')
-    joblib.dump({'model': model_tw,   'features': feature_cols, 'phi': phi}, f'fmr_plyr_{g}{suffix}_poisson_model.joblib')
+    joblib.dump({'model': model_tw,   'features': feature_cols, 'phi': phi,
+                 'tweedie_power': TWEEDIE_POWER},                            f'fmr_plyr_{g}{suffix}_poisson_model.joblib')
 
     print(f"💾 [{stat.upper()}] models saved — prefix: fmr_plyr_{g}{suffix}_*.joblib")
 
