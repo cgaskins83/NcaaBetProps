@@ -27,7 +27,7 @@ from fetch_prizepicks_lines import (
     load_db_data, load_current_rosters,
     _build_name_index, _resolve_player_name, _normalize_name,
     LEAGUE_IDS, STAT_MAP, SPORT_GENDER,
-    COOKIE_FILE, save_cookie,
+    COOKIE_FILE, save_cookie, _sanitize_cookie,
 )
 from features_core import get_live_features
 from poisson_utils import load_poisson_bundle, predict_mu_sigma, pick_ev
@@ -124,7 +124,7 @@ st.caption(
 )
 
 # ── Cookie management ──────────────────────────────────────────────────────────
-_saved_cookie = COOKIE_FILE.read_text().strip() if COOKIE_FILE.exists() else ""
+_saved_cookie = _sanitize_cookie(COOKIE_FILE.read_text()) if COOKIE_FILE.exists() else ""
 
 with st.expander(
     "🍪 PrizePicks Cookie" + (" ✅ saved" if _saved_cookie else " — not set"),
@@ -151,7 +151,7 @@ with st.expander(
         else:
             st.warning("Nothing to save — paste a cookie first.")
 
-cookie = COOKIE_FILE.read_text().strip() if COOKIE_FILE.exists() else ""
+cookie = _sanitize_cookie(COOKIE_FILE.read_text()) if COOKIE_FILE.exists() else ""
 if not cookie:
     st.warning("No cookie saved. Paste your PrizePicks cookie above to get started.")
     st.stop()

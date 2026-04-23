@@ -81,8 +81,15 @@ STAT_SUFFIX   = {
 # Cookie management
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _sanitize_cookie(cookie: str) -> str:
+    """Strip newlines and carriage returns — some browsers copy cookies with
+    embedded newlines in values (e.g. GA cookie), which Python's requests
+    library rejects as invalid header content."""
+    return cookie.replace("\r\n", "").replace("\n", "").replace("\r", "").strip()
+
+
 def save_cookie(cookie: str):
-    COOKIE_FILE.write_text(cookie.strip())
+    COOKIE_FILE.write_text(_sanitize_cookie(cookie))
     print(f"✅ Cookie saved to {COOKIE_FILE}")
 
 
@@ -90,7 +97,7 @@ def load_cookie() -> str:
     if not COOKIE_FILE.exists():
         print("❌ No cookie saved. Run:  python3 fetch_prizepicks_lines.py --set-cookie")
         sys.exit(1)
-    return COOKIE_FILE.read_text().strip()
+    return _sanitize_cookie(COOKIE_FILE.read_text())
 
 
 # ─────────────────────────────────────────────────────────────────────────────
