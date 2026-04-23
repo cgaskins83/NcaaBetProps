@@ -975,24 +975,30 @@ with master_tab3:
             elif edge < 0:                     signal, color = "⚠️ LEAN UNDER",    "warning"
             else:                              signal, color = "🚫 STAY AWAY",     "warning"
 
-            # Calibrated confidence: fraction of the floor-ceiling range cleared by the edge.
-            # A projection exactly at the floor/ceiling boundary = ~85/15 split → high conf.
-            # A projection at the median = 50% by construction. Clamp to [5, 95].
-            if edge > 0:
-                # Over bet: how far above line relative to ceiling-line range
-                conf_pct = int(min(95, max(5, 50 + 45 * edge / max(proj_ceil - line, 0.1))))
-            else:
-                # Under bet: how far below line relative to line-floor range
-                conf_pct = int(min(95, max(5, 50 + 45 * abs(edge) / max(line - proj_floor, 0.1))))
-            conf_bar = "█" * (conf_pct // 10) + "░" * (10 - conf_pct // 10)
+            # P(hit) from Poisson model — actual calibrated probability, not a normalized edge metric.
+            _STAT_TO_POISSON = {
+                'PTS': 'points', 'REB': 'rebounds', 'AST': 'assists',
+                'STL': 'steals', 'BLK': 'blocks',   '3PM': 'threepm',
+            }
+            p_hit_display = None
+            if not is_combo:
+                _p_bun = poisson_models.get(_STAT_TO_POISSON.get(stat, ""))
+                if _p_bun is not None:
+                    _mu, _sigma = predict_mu_sigma(_p_bun, feats)
+                    if _mu is not None:
+                        _po, _pu, _ = pick_ev(_mu, line, _sigma)
+                        p_hit_display = f"{(_po if edge >= 0 else _pu):.1%}"
 
-            r1, r2, r3, r4 = st.columns(4)
+            r1, r2, r3, r4, r5 = st.columns(5)
             r1.metric(f"🎯 {stat} Proj", f"{proj_median:.1f}")
             r2.metric("🧊 Floor",        f"{proj_floor:.1f}")
             r3.metric("🔥 Ceiling",      f"{proj_ceil:.1f}")
             r4.metric("Edge vs Line",    f"{edge:+.1f}")
+            if p_hit_display:
+                r5.metric("P(hit)",      p_hit_display)
 
-            msg = f"{signal} &nbsp;·&nbsp; **{player}** {stat} {line} &nbsp;|&nbsp; Proj **{proj_median:.1f}** ({edge:+.1f}) &nbsp;|&nbsp; `{conf_bar}` {conf_pct}%"
+            conf_part = f"P(hit): **{p_hit_display}**" if p_hit_display else f"edge {edge:+.1f}"
+            msg = f"{signal} &nbsp;·&nbsp; **{player}** {stat} {line} &nbsp;|&nbsp; Proj **{proj_median:.1f}** &nbsp;|&nbsp; {conf_part}"
             if color == "success": st.success(msg)
             else:                  st.warning(msg)
 
@@ -1000,7 +1006,7 @@ with master_tab3:
                 'Player':     player, 'Stat': stat, 'PP Line': line,
                 'Projection': round(proj_median, 1), 'Floor': round(proj_floor, 1),
                 'Ceiling':    round(proj_ceil, 1),   'Edge': f"{edge:+.1f}",
-                'Signal':     signal,                'Confidence': f"{conf_bar} {conf_pct}%",
+                'Signal':     signal,                'P(hit)': p_hit_display or "—",
             })
         except Exception as e:
             st.error(f"Error projecting {player}: {e}")

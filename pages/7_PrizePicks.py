@@ -68,27 +68,42 @@ def _tier_badge(tier: str) -> str:
     return f'<span class="tier-{tier}">{TIER_EMOJI.get(tier, "")} {tier}</span>'
 
 
-def _ev_to_tier(ev) -> str:
+# EV tier thresholds per sport.
+# WNBA uses looser cutoffs — smaller sample = noisier EV estimates; tighter thresholds
+# would suppress too many real edges relative to the NBA.
+_EV_THRESHOLDS = {
+    "NBA":  (0.10, 0.04, 0.01),   # ELITE / SOLID / MARGINAL
+    "WNBA": (0.07, 0.03, 0.005),  # looser: smaller N, wider confidence intervals
+}
+_EDGE_THRESHOLDS = {
+    "NBA":  (4.0, 2.5, 1.5),
+    "WNBA": (3.0, 2.0, 1.0),
+}
+
+
+def _ev_to_tier(ev, sport: str = "NBA") -> str:
     if ev is None:
         return "SKIP"
-    if ev >= 0.10:
+    e, s, m = _EV_THRESHOLDS.get(sport, _EV_THRESHOLDS["NBA"])
+    if ev >= e:
         return "ELITE"
-    if ev >= 0.04:
+    if ev >= s:
         return "SOLID"
-    if ev >= 0.01:
+    if ev >= m:
         return "MARGINAL"
     return "SKIP"
 
 
-def _edge_to_tier(abs_edge) -> str:
+def _edge_to_tier(abs_edge, sport: str = "NBA") -> str:
     """Fallback tier when Poisson model unavailable."""
     if abs_edge is None:
         return "SKIP"
-    if abs_edge >= 4.0:
+    e, s, m = _EDGE_THRESHOLDS.get(sport, _EDGE_THRESHOLDS["NBA"])
+    if abs_edge >= e:
         return "ELITE"
-    if abs_edge >= 2.5:
+    if abs_edge >= s:
         return "SOLID"
-    if abs_edge >= 1.5:
+    if abs_edge >= m:
         return "MARGINAL"
     return "SKIP"
 
@@ -266,8 +281,8 @@ if run_fetch:
                         else:
                             p_hit, p_other = pu, po
 
-        # Tier: EV primary, abs(edge) fallback
-        tier = _ev_to_tier(ev_val) if ev_val is not None else _edge_to_tier(abs(edge) if edge is not None else None)
+        # Tier: EV primary, abs(edge) fallback — thresholds are sport-specific
+        tier = _ev_to_tier(ev_val, sport) if ev_val is not None else _edge_to_tier(abs(edge) if edge is not None else None, sport)
 
         # Direction
         if ev_val is not None:
@@ -356,6 +371,68 @@ if run_fetch:
     st.session_state["pp_board_sport"] = sport
     st.session_state["pp_last_fetch"]  = datetime.now().strftime("%I:%M %p")
     st.rerun()
+
+# ── Quick Line Check (spot-check any player/line without a full board fetch) ───
+with st.expander("🔍 Quick Line Check", expanded=False):
+    st.caption("Check any player against a custom line instantly — no board fetch needed.")
+    sc1, sc2, sc3 = st.columns([2, 1, 1])
+    sc_player = sc1.text_input("Player name", placeholder="e.g. LeBron James", key="sc_player")
+    sc_stat   = sc2.selectbox("Stat", list(STAT_LABELS.keys()),
+                              format_func=lambda k: STAT_LABELS[k], key="sc_stat")
+    sc_line   = sc3.number_input("Line", min_value=0.0, max_value=100.0, value=20.5, step=0.5, key="sc_line")
+    sc_sport  = st.session_state.get("pp_sport", "NBA")
+
+    if st.button("⚡ Check Line", key="sc_run") and sc_player.strip():
+        with st.spinner("Running model…"):
+            try:
+                _sc_df = load_db_data(sc_sport)
+                _sc_ni = _build_name_index(_sc_df) if not _sc_df.empty else {}
+                _sc_db_name = _resolve_player_name(sc_player.strip(), _sc_ni)
+                _sc_pdata   = _sc_df[_sc_df["player_name"] == _sc_db_name]
+
+                if len(_sc_pdata) < 5:
+                    st.warning(f"'{sc_player}' not found or fewer than 5 games. Check spelling.")
+                else:
+                    _sc_feats = get_live_features(_sc_pdata, "", _sc_df, sport=sc_sport)
+                    _sc_feats["is_home"] = 1
+
+                    _sc_bfl, _sc_bmd, _sc_bce = load_model_bundle(sc_sport, sc_stat)
+                    _sc_floor  = predict_stat(_sc_bfl, _sc_feats)
+                    _sc_median = predict_stat(_sc_bmd, _sc_feats)
+                    _sc_ceil   = predict_stat(_sc_bce, _sc_feats)
+                    _sc_edge   = round(_sc_median - sc_line, 2) if _sc_median is not None else None
+
+                    gender_code = SPORT_GENDER.get(sc_sport, "n")
+                    _sc_pbun = load_poisson_bundle(gender_code, sc_stat)
+                    _sc_p_hit = _sc_ev = _sc_kelly = None
+                    if _sc_pbun is not None and _sc_median is not None:
+                        _sc_mu, _sc_sigma = predict_mu_sigma(_sc_pbun, _sc_feats)
+                        if _sc_mu is not None:
+                            _sc_po, _sc_pu, _sc_ev = pick_ev(_sc_mu, sc_line, _sc_sigma)
+                            _sc_p_hit = _sc_po if (_sc_edge or 0) >= 0 else _sc_pu
+                            if _sc_p_hit > 0.5:
+                                _sc_kelly = min((2 * _sc_p_hit - 1) / 2, 0.10)
+
+                    _sc_tier = _ev_to_tier(_sc_ev, sc_sport) if _sc_ev is not None else \
+                               _edge_to_tier(abs(_sc_edge) if _sc_edge is not None else None, sc_sport)
+
+                    sc_m1, sc_m2, sc_m3, sc_m4, sc_m5, sc_m6 = st.columns(6)
+                    sc_m1.metric("Floor",   f"{_sc_floor:.1f}"  if _sc_floor  is not None else "—")
+                    sc_m2.metric("Median",  f"{_sc_median:.1f}" if _sc_median is not None else "—")
+                    sc_m3.metric("Ceiling", f"{_sc_ceil:.1f}"   if _sc_ceil   is not None else "—")
+                    sc_m4.metric("Edge",    f"{_sc_edge:+.1f}"  if _sc_edge   is not None else "—")
+                    sc_m5.metric("P(hit)",  f"{_sc_p_hit:.1%}"  if _sc_p_hit  is not None else "—")
+                    sc_m6.metric("EV",      f"{_sc_ev:+.3f}"    if _sc_ev     is not None else "—")
+
+                    _side = "OVER" if (_sc_edge or 0) >= 0 else "UNDER"
+                    st.markdown(
+                        f"{_tier_badge(_sc_tier)} &nbsp;·&nbsp; **{_sc_db_name}** "
+                        f"{STAT_LABELS[sc_stat]} **{sc_line}** → {_side}"
+                        + (f" &nbsp;·&nbsp; HK **{_sc_kelly:.1%}**" if _sc_kelly else ""),
+                        unsafe_allow_html=True,
+                    )
+            except Exception as e:
+                st.error(f"Spot-check failed: {e}")
 
 # ── Display board ──────────────────────────────────────────────────────────────
 board_df = st.session_state.get("pp_board")
